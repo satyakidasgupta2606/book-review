@@ -1,0 +1,15 @@
+# Environment & Secrets (matches root, backend/, frontend/, etc.)
+.env
+*.env
+firebase_credentials.json
+firebase-service-account.json
+*credentials*.json
+*service-account*.json
+
+# Dependencies & Build folders (prevents uploading thousands of library files)
+node_modules/
+venv/
+.venv/
+__pycache__/
+dist/
+build/

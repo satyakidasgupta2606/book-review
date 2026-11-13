@@ -1,0 +1,448 @@
+/* ═══════════════════════════════════════════════════════════
+   Book Review Analysis — theme.css
+   Palette: Deep saffron #FF6B00 | Ink navy #0D1B2A |
+            Warm parchment #FDF6EC | Slate #4A5568 | Gold #D4A017
+
+   Ported from the Streamlit app's style.css. Custom classes
+   (.app-title, .result-card, .token-panel, .embed-status-*, etc.)
+   are unchanged and reused directly by React components. The
+   Streamlit-specific [data-testid="..."] selectors (which targeted
+   Streamlit's own generated DOM) are replaced below with plain
+   element/utility-class rules for the React inputs/buttons/tabs.
+   ═══════════════════════════════════════════════════════════ */
+
+/* ── Base ─────────────────────────────────────────────────── */
+html, body, #root {
+    background-color: #0D1B2A;
+    color: #F0EAD6;
+    font-family: 'Inter', sans-serif;
+    min-height: 100vh;
+    /* Tells the browser to render native form-control chrome (number-input
+       spin arrows, checkboxes, etc.) in its dark variant instead of
+       defaulting to a light-mode look that clashes with the theme. */
+    color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+.app-shell {
+    display: flex;
+    min-height: 100vh;
+}
+
+.main-content {
+    flex: 1;
+    padding: 24px 32px 48px;
+    max-width: 1300px;
+    margin: 0 auto;
+    width: 100%;
+}
+
+.sidebar {
+    width: 380px;   /* wide enough for "Query embedding (gemini-embedding-2)" and its time on one line */
+    flex-shrink: 0;
+    background-color: #0A1520;
+    border-right: 1px solid #1E3448;
+    padding: 20px 16px;
+    color: #C8B89A;
+}
+
+.sidebar * { color: #C8B89A; }
+
+/* ── Typography ───────────────────────────────────────────── */
+.app-title {
+    font-family: 'Playfair Display', serif;
+    font-size: 2.1rem;
+    font-weight: 700;
+    color: #FF6B00;
+    letter-spacing: -0.5px;
+    line-height: 1.15;
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+}
+
+.app-title img {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    object-fit: cover;
+    margin-right: 10px;
+    border: 2px solid #FF6B00;
+}
+
+.app-subtitle {
+    font-family: 'Inter', sans-serif;
+    font-size: 0.85rem;
+    color: #7A8FA6;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    font-weight: 500;
+    margin-bottom: 0;
+}
+
+.section-title {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.15rem;
+    font-weight: 600;
+    color: #D4A017;
+    border-bottom: 1px solid #1E3448;
+    padding-bottom: 6px;
+    margin-bottom: 12px;
+    margin-top: 8px;
+}
+
+/* ── Auth container ───────────────────────────────────────── */
+.auth-container {
+    max-width: 420px;
+    margin: 40px auto;
+    background: #0A1520;
+    border: 1px solid #1E3448;
+    border-radius: 14px;
+    padding: 36px 32px;
+}
+
+.auth-title {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.6rem;
+    font-weight: 700;
+    color: #FF6B00;
+    text-align: center;
+    margin-bottom: 4px;
+}
+
+.auth-subtitle {
+    font-family: 'Inter', sans-serif;
+    font-size: 0.8rem;
+    color: #7A8FA6;
+    text-align: center;
+    margin-bottom: 20px;
+}
+
+.auth-error {
+    background: #2D1515;
+    border: 1px solid #8B2020;
+    border-radius: 7px;
+    padding: 8px 14px;
+    font-size: 0.82rem;
+    color: #F87171;
+    margin-top: 8px;
+}
+
+/* ── Input fields ─────────────────────────────────────────── */
+input[type="text"], input[type="email"], input[type="password"], input[type="number"],
+textarea, select {
+    background-color: #0A1520;
+    border: 1px solid #1E3448;
+    color: #F0EAD6;
+    border-radius: 8px;
+    font-family: 'Inter', sans-serif;
+    padding: 8px 12px;
+    font-size: 0.9rem;
+    width: 100%;
+}
+
+input:focus, textarea:focus, select:focus {
+    outline: none;
+    border-color: #FF6B00;
+    box-shadow: 0 0 0 2px rgba(255,107,0,0.15);
+}
+
+textarea { resize: vertical; }
+
+label {
+    font-size: 0.8rem;
+    color: #7A8FA6;
+    display: block;
+    margin-bottom: 4px;
+}
+
+/* ── Buttons ──────────────────────────────────────────────── */
+.btn {
+    background: linear-gradient(135deg, #FF6B00, #E05A00);
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    font-family: 'Inter', sans-serif;
+    font-weight: 600;
+    font-size: 0.85rem;
+    letter-spacing: 0.3px;
+    padding: 8px 18px;
+    transition: opacity 0.15s;
+    cursor: pointer;
+}
+
+.btn:hover:not(:disabled) { opacity: 0.88; }
+
+.btn:disabled {
+    background: #1E3448;
+    color: #4A5568;
+    cursor: not-allowed;
+}
+
+.btn-block { width: 100%; }
+
+.btn-secondary {
+    background: #12243A;
+    border: 1px solid #1E3448;
+}
+
+/* ── Checkbox / multiselect chips ─────────────────────────── */
+.checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0;
+    font-size: 0.85rem;
+}
+
+.book-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0;
+}
+
+.book-chip {
+    background: #12243A;
+    border: 1px solid #1E3448;
+    border-radius: 16px;
+    padding: 4px 10px 4px 12px;
+    font-size: 0.78rem;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.book-chip-label {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.book-chip button {
+    background: none;
+    border: none;
+    color: #7A8FA6;
+    cursor: pointer;
+    font-size: 0.9rem;
+    line-height: 1;
+    padding: 0;
+    flex-shrink: 0;
+}
+
+/* ── Query result card ────────────────────────────────────── */
+.result-card {
+    background: #0A1520;
+    border: 1px solid #1E3448;
+    border-left: 3px solid #FF6B00;
+    border-radius: 10px;
+    padding: 20px 22px;
+    margin-top: 14px;
+    font-family: 'Inter', sans-serif;
+    font-size: 0.9rem;
+    line-height: 1.75;
+    color: #D6C9B3;
+}
+
+.result-source-chip {
+    display: inline-block;
+    background: #12243A;
+    border: 1px solid #D4A017;
+    border-radius: 20px;
+    padding: 3px 12px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #D4A017;
+    margin: 3px 4px 3px 0;
+    font-family: 'Inter', sans-serif;
+    letter-spacing: 0.3px;
+}
+
+.result-header {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: #FF6B00;
+    margin-bottom: 6px;
+}
+
+.result-date {
+    font-family: 'Inter', sans-serif;
+    font-size: 0.78rem;
+    color: #7A8FA6;
+    margin-bottom: 12px;
+    letter-spacing: 0.4px;
+}
+
+.block-title { margin: 18px 0 8px 0; }
+.block-title .title { font-family: 'Playfair Display', serif; font-size: 1.05rem; font-weight: 700; color: #FF6B00; }
+.block-title .date { font-size: 0.82rem; color: #D4A017; margin-left: 8px; font-weight: 600; }
+.block-section { margin: 14px 0 6px 0; font-weight: 700; color: #D4A017; font-size: 0.92rem; }
+.block-quote { border-left: 3px solid #FF6B00; padding: 4px 0 4px 12px; margin: 4px 0 4px 8px; color: #C8B89A; font-size: 0.88rem; font-style: italic; }
+.block-text { color: #C8B89A; font-size: 0.88rem; margin: 3px 0 3px 8px; line-height: 1.7; }
+
+/* ── Token sidebar panel ──────────────────────────────────── */
+.token-panel {
+    background: #0A1520;
+    border: 1px solid #1E3448;
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-top: 6px;
+}
+
+.token-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.token-cell {
+    background: #12243A;
+    border: 1px solid #1E3448;
+    border-radius: 7px;
+    padding: 7px 5px;
+    text-align: center;
+}
+
+.token-cell-label {
+    font-size: 9px;
+    font-weight: 700;
+    color: #FF6B00;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    margin-bottom: 3px;
+}
+
+.token-cell-value {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 13px;
+    font-weight: 600;
+    color: #F0EAD6;
+}
+
+.token-log-entry {
+    background: #12243A;
+    border: 1px solid #1E3448;
+    border-radius: 6px;
+    padding: 7px 10px;
+    margin-bottom: 5px;
+    font-size: 11px;
+    line-height: 1.6;
+}
+
+.token-log-label { font-weight: 700; color: #FF6B00; font-size: 11px; }
+.token-log-time { font-size: 10px; color: #4A5568; white-space: nowrap; }
+.token-log-nums { font-family: 'JetBrains Mono', monospace; color: #C8B89A; font-size: 10px; }
+
+/* ── Embed status ─────────────────────────────────────────── */
+.embed-status-ok    { background: #0A2010; border: 1px solid #1A5C30; border-radius: 7px; padding: 8px 14px; font-size: 0.82rem; color: #4ADE80; margin: 6px 0; }
+.embed-status-warn  { background: #1A1200; border: 1px solid #5C4A00; border-radius: 7px; padding: 8px 14px; font-size: 0.82rem; color: #FACC15; margin: 6px 0; }
+.embed-status-error { background: #2D1515; border: 1px solid #8B2020; border-radius: 7px; padding: 8px 14px; font-size: 0.82rem; color: #F87171; margin: 6px 0; }
+
+.status-badge { display: inline-block; border-radius: 12px; padding: 2px 10px; font-size: 10px; font-weight: 600; }
+.status-badge-indexed { background: #0A2010; border: 1px solid #1A5C30; color: #4ADE80; }
+.status-badge-pending { background: #1A1200; border: 1px solid #5C4A00; color: #FACC15; }
+
+/* ── Divider ──────────────────────────────────────────────── */
+.md-divider { border: none; border-top: 1px solid #1E3448; margin: 16px 0; }
+
+/* ── Tabs ─────────────────────────────────────────────────── */
+.tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid #1E3448;
+    margin-bottom: 18px;
+    overflow-x: auto;
+}
+.tab {
+    background: none; border: none; cursor: pointer;
+    font-family: 'Inter', sans-serif; font-size: 0.85rem; font-weight: 500;
+    color: #7A8FA6; padding: 10px 16px; border-bottom: 2px solid transparent;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.tab.active { color: #FF6B00; border-bottom-color: #FF6B00; }
+.tab:hover:not(.active) { color: #C8B89A; }
+
+/* ── Top nav (two-level dropdown menu) ───────────────────────── */
+.top-nav {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid #1E3448;
+    margin-bottom: 18px;
+    overflow: visible;
+}
+
+.top-nav-group {
+    position: relative;
+}
+
+.top-nav-item {
+    background: none;
+    border: none;
+    cursor: pointer;
+    font-family: 'Inter', sans-serif;
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: #7A8FA6;
+    padding: 10px 16px;
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.top-nav-item.active { color: #FF6B00; border-bottom-color: #FF6B00; }
+.top-nav-item:hover:not(.active) { color: #C8B89A; }
+
+.top-nav-caret { font-size: 0.6rem; }
+
+.top-nav-dropdown {
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 0;
+    z-index: 30;
+    min-width: 200px;
+    background: #0A1520;
+    border: 1px solid #1E3448;
+    border-radius: 8px;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.4);
+    overflow: hidden;
+}
+
+.top-nav-dropdown-item {
+    padding: 10px 14px;
+    font-size: 0.83rem;
+    color: #F0EAD6;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.top-nav-dropdown-item:hover { background: #12243A; }
+.top-nav-dropdown-item.active { color: #FF6B00; background: #12243A; font-weight: 600; }
+
+/* ── Progress bar / spinner ───────────────────────────────── */
+.progress-track { background: #12243A; border-radius: 6px; height: 8px; overflow: hidden; margin: 8px 0; }
+.progress-fill { background: linear-gradient(135deg, #FF6B00, #E05A00); height: 100%; transition: width 0.2s; }
+
+.spinner { color: #FF6B00; font-size: 0.85rem; }
+
+/* ── Cards (embed manage list) ────────────────────────────── */
+.book-card {
+    background: #0A1520;
+    border: 1px solid #1E3448;
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 6px;
+}
+.book-card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+
+/* ── Scrollbar ────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: #0D1B2A; }
+::-webkit-scrollbar-thumb { background: #1E3448; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #FF6B00; }

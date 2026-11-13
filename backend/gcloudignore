@@ -1,0 +1,16 @@
+.gcloudignore
+.git/
+venv/
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.env
+firebase_credentials.json
+firebase-service-account.json
+*service-account*.json
+books/
+FAISS/
+_gcs_cache/
+Book Review/
+retrieval_scores.txt

@@ -1,0 +1,203 @@
+const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8001";
+
+function getToken() {
+  return localStorage.getItem("br_token");
+}
+
+async function request(path, { method = "GET", body, isForm = false } = {}) {
+  const headers = {};
+  const token = getToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (!isForm && body !== undefined) headers["Content-Type"] = "application/json";
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers,
+    body: isForm ? body : body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  if (!res.ok) {
+    let detail = res.statusText;
+    let structuredDetail = null;
+    try {
+      const data = await res.json();
+      if (Array.isArray(data.detail)) {
+        // FastAPI's 422 validation-error shape: detail is a list of
+        // {loc, msg, type} objects, not a string — passing that straight
+        // into new Error() stringifies each object as "[object Object]"
+        // instead of anything readable. Build a real message from it.
+        detail = data.detail
+          .map((e) => {
+            const field = Array.isArray(e.loc) ? e.loc[e.loc.length - 1] : "";
+            return field ? `${field}: ${e.msg}` : e.msg || JSON.stringify(e);
+          })
+          .join("; ");
+      } else if (data.detail && typeof data.detail === "object") {
+        // A structured error detail (e.g. chapter-name resolution errors
+        // — {message, chapter_name, occurrences}), not FastAPI's default
+        // string/array shapes. Same "[object Object]" risk as the array
+        // case above if not handled explicitly. Use .message for the
+        // human-readable string, but keep the full object attached to
+        // the thrown Error so callers that need the extra detail
+        // (e.g. AddBookPage showing occurrence context) can still get it.
+        detail = data.detail.message || JSON.stringify(data.detail);
+        structuredDetail = data.detail;
+      } else if (data.detail) {
+        detail = data.detail;
+      }
+    } catch {
+      /* non-JSON error body */
+    }
+    const err = new Error(detail);
+    if (structuredDetail) err.detail = structuredDetail;
+    throw err;
+  }
+
+  const contentType = res.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) return res.json();
+  return res.blob();
+}
+
+export const api = {
+  // ── Auth ──────────────────────────────────────────────────────────────
+  signup: (email, password, profile) =>
+    request("/auth/signup", { method: "POST", body: { email, password, ...profile } }),
+  login: (email, password) =>
+    request("/auth/login", { method: "POST", body: { email, password } }),
+  getMe: () => request("/auth/me"),
+  getProfile: () => request("/auth/profile"),
+  updateProfile: (first_name, last_name, state, city, pin, gender) =>
+    request("/auth/profile", {
+      method: "PATCH",
+      body: { first_name, last_name, state, city, pin, gender },
+    }),
+
+  // ── Books ─────────────────────────────────────────────────────────────
+  listBooks: () => request("/books"),
+  listIndexedBooks: () => request("/books/indexed"),
+  searchBooks: (q = "", page = 1, pageSize = 50) =>
+    request(`/books/search?q=${encodeURIComponent(q)}&page=${page}&page_size=${pageSize}`),
+  updateBook: (fileName, title, author, date, comment, category) =>
+    request(`/books/${encodeURIComponent(fileName)}`, { method: "PATCH", body: { title, author, date, comment, category } }),
+  listCategories: () => request("/categories"),
+  createCategory: (name) => request("/categories", { method: "POST", body: { name } }),
+  renameCategory: (id, name) => request(`/categories/${encodeURIComponent(id)}`, { method: "PUT", body: { name } }),
+  deleteCategory: (id) => request(`/categories/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  updateChapters: (fileName, chapters) =>
+    request(`/books/${encodeURIComponent(fileName)}/chapters`, { method: "PUT", body: { chapters } }),
+  deleteBook: (fileName) =>
+    request(`/books/${encodeURIComponent(fileName)}`, { method: "DELETE" }),
+  uploadBooks: (files) => {
+    const form = new FormData();
+    for (const f of files) form.append("files", f);
+    return request("/books/upload", { method: "POST", body: form, isForm: true });
+  },
+  analyzeDocxPreupload: (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request("/books/analyze-docx", { method: "POST", body: form, isForm: true });
+  },
+  addBook: (file, title, author, date, force = false, chunk_size = null, chunk_overlap = null, chunk_mode = "fixed", comment = "", chapters = [], category = "") => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("title", title);
+    form.append("author", author);
+    form.append("date", date);
+    form.append("comment", comment);
+    form.append("category", category);
+    form.append("chapters", JSON.stringify(chapters));
+    form.append("force", force);
+    form.append("chunk_mode", chunk_mode);
+    if (chunk_size != null) form.append("chunk_size", chunk_size);
+    if (chunk_overlap != null) form.append("chunk_overlap", chunk_overlap);
+    return request("/books/add", { method: "POST", body: form, isForm: true });
+  },
+  startEmbed: (force = false, file_names = null) =>
+    request("/books/embed", { method: "POST", body: { force, file_names } }),
+
+  // ── Jobs (generic polling) ───────────────────────────────────────────
+  getJob: (jobId) => request(`/jobs/${jobId}`),
+
+  // ── Query ─────────────────────────────────────────────────────────────
+  startRagQuery: (question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history) =>
+    request("/query/rag", {
+      method: "POST",
+      body: { question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history },
+    }),
+
+  // ── Export ────────────────────────────────────────────────────────────
+  exportPdf: (question, answer, filename, model) =>
+    request("/export/pdf", { method: "POST", body: { question, answer, filename, model } }),
+  saveAnalysis: (question, answer, books, model) =>
+    request("/export/save-analysis", { method: "POST", body: { question, answer, books, model } }),
+  getAnalysisHistory: (books) => {
+    const params = new URLSearchParams();
+    books.forEach((b) => params.append("books", b));
+    return request(`/export/history?${params.toString()}`);
+  },
+  downloadAnalysis: (path) =>
+    request(`/export/download-analysis?${new URLSearchParams({ path }).toString()}`),
+  deleteAnalysis: (recordId) =>
+    request(`/export/history/${encodeURIComponent(recordId)}`, { method: "DELETE" }),
+
+  // ── Word cloud ────────────────────────────────────────────────────────
+  getWordcloud: (refresh = false, bookFileNames = []) => {
+    const params = new URLSearchParams({ refresh: String(refresh) });
+    bookFileNames.forEach((f) => params.append("books", f));
+    return request(`/wordcloud?${params.toString()}`);
+  },
+
+  // ── Tokens ────────────────────────────────────────────────────────────
+  getTokenUsage: () => request("/tokens"),
+  resetTokenUsage: () => request("/tokens/reset", { method: "POST" }),
+
+  // ── Payments ──────────────────────────────────────────────────────────
+  getPricing: () => request("/payments/pricing"),
+  getRankOptions: () => request("/query/rank-options"),
+  upsertPricing: (
+    model_id,
+    pricing_schedule,
+    display_name = "",
+    model_type = "model",
+    billing = "token"
+  ) =>
+    request("/payments/pricing", {
+      method: "POST",
+      body: {
+        model_id, display_name, model_type, billing,
+        pricing_schedule: pricing_schedule || [],
+      },
+    }),
+  deleteModelPricing: (model_id) =>
+    request(`/payments/pricing/${encodeURIComponent(model_id)}`, { method: "DELETE" }),
+  createCheckout: (amount_usd) =>
+    request("/payments/checkout", { method: "POST", body: { amount_usd } }),
+  verifyPayment: (order_id, payment_id, signature) =>
+    request("/payments/verify", { method: "POST", body: { order_id, payment_id, signature } }),
+  getBalance: () => request("/payments/balance"),
+  getBillingCatalog: () => request("/payments/catalog"),
+  getPaymentHistory: () => request("/payments/history"),
+};
+
+/** Poll a background job until it reaches a terminal state.
+ *  onProgress(job) is called on every poll; returns the finished job. */
+export async function pollJob(jobId, onProgress, intervalMs = 1200) {
+  while (true) {
+    const job = await api.getJob(jobId);
+    onProgress?.(job);
+    if (job.status === "done" || job.status === "error") return job;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+export function setToken(token) {
+  localStorage.setItem("br_token", token);
+}
+
+export function clearToken() {
+  localStorage.removeItem("br_token");
+}
+
+export function getStoredToken() {
+  return getToken();
+}
