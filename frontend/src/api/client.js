@@ -119,10 +119,12 @@ export const api = {
   getJob: (jobId) => request(`/jobs/${jobId}`),
 
   // ── Query ─────────────────────────────────────────────────────────────
-  startRagQuery: (question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history) =>
+  startRagQuery: (question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history, lesson) =>
     request("/query/rag", {
       method: "POST",
-      body: { question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history },
+      // lesson: null, or { whole_chapter, lesson_minutes, include_exercises }
+      body: { question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history,
+              ...(lesson || {}) },
     }),
 
   // ── Export ────────────────────────────────────────────────────────────
@@ -139,6 +141,11 @@ export const api = {
     request(`/export/download-analysis?${new URLSearchParams({ path }).toString()}`),
   deleteAnalysis: (recordId) =>
     request(`/export/history/${encodeURIComponent(recordId)}`, { method: "DELETE" }),
+  // Teacher voice (Gemini TTS). confirm=false → {status:"ready"|"running"|"estimate", ...}
+  teacherAudio: (recordId, confirm = false) =>
+    request(`/export/history/${encodeURIComponent(recordId)}/teacher-audio`, { method: "POST", body: { confirm } }),
+  downloadTeacherAudio: (path) =>
+    request(`/export/teacher-audio?${new URLSearchParams({ path }).toString()}`),
 
   // ── Word cloud ────────────────────────────────────────────────────────
   getWordcloud: (refresh = false, bookFileNames = []) => {

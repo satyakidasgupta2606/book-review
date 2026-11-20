@@ -274,16 +274,278 @@ def _embed_chunks(chunks: list[str], file_name: str, progress_cb: ProgressCallba
     return [vectors[i] for i in range(total)]
 
 
+# ── Running header / footer removal (PDF only) ───────────────────────────
+# pypdf returns each page's header and footer lines (book title, chapter
+# title, page number) as ordinary text. That repeats e.g. a chapter title
+# on every page of the chapter — which breaks chapter-boundary uniqueness
+# (resolve_chapter_boundaries) and pollutes chunks, embeddings and the
+# word cloud. DOCX doesn't need this: python-docx's document.paragraphs
+# never includes section headers/footers.
+HEADER_FOOTER_ZONE_LINES = 3      # lines checked at the top AND bottom of each page
+HEADER_FOOTER_MIN_PAGES = 3       # a running header must repeat on at least this many nearby pages
+HEADER_FOOTER_MAX_GAP = 5         # pages; tolerates alternating left/right headers and
+                                  # header-less chapter-opening / blank pages
+HEADER_FOOTER_GAP_FACTOR = 1.8    # header/footer line is separated from the body by a gap
+                                  # at least this many times the page's normal line spacing
+_PAGE_NUMBER_RE = re.compile(r"^\s*(page\s*)?[\divxlcdm]{1,6}(\s*(of|/)\s*\d+)?\s*$", re.IGNORECASE)
+
+
+def _normalize_margin_line(line: str) -> str:
+    """Comparison key for a header/footer line: page numbers and
+    punctuation removed, so "Inductive Reasons for the Wave Mechanics 47"
+    and "48  Inductive Reasons for the Wave Mechanics" count as the same."""
+    s = re.sub(r"\d+", " ", line.lower())
+    s = re.sub(r"[^\w\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _margin_indices(lines: list[str]) -> list[int]:
+    """Indices of the first/last HEADER_FOOTER_ZONE_LINES non-blank lines."""
+    non_blank = [i for i, ln in enumerate(lines) if ln.strip()]
+    k = HEADER_FOOTER_ZONE_LINES
+    return sorted(set(non_blank[:k] + non_blank[-k:]))
+
+
+def _page_runs(page_nums: list[int]) -> list[list[int]]:
+    """Splits sorted page numbers into runs where consecutive entries are at
+    most HEADER_FOOTER_MAX_GAP pages apart."""
+    runs, cur = [], [page_nums[0]]
+    for p in page_nums[1:]:
+        if p - cur[-1] <= HEADER_FOOTER_MAX_GAP:
+            cur.append(p)
+        else:
+            runs.append(cur)
+            cur = [p]
+    runs.append(cur)
+    return runs
+
+
+def _compact(s: str) -> str:
+    return re.sub(r"\s+", "", s.lower())
+
+
+def _extract_page_with_positions(page) -> tuple[str, list[tuple[float, float, str]]]:
+    """One extraction pass returning the page text (identical to
+    page.extract_text()) plus the position of every text piece."""
+    frags: list[tuple[float, float, str]] = []
+
+    def visitor(text, cm, tm, font_dict, font_size):
+        if text and text.strip():
+            x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+            y = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+            frags.append((y, x, text))
+
+    try:
+        return page.extract_text(visitor_text=visitor) or "", frags
+    except Exception:
+        try:
+            return page.extract_text() or "", []
+        except Exception:
+            return "", []
+
+
+def _page_margin_text(frags: list[tuple[float, float, str]]) -> tuple[str, str] | None:
+    """
+    frags: (y, x, text) for every text piece on the page, from
+    _extract_page_with_positions.
+
+    Position check: the text that physically sits in this page's header or
+    footer area, as (raw_compact, normalized_compact) — or None when
+    positions can't be determined (no positioned text reported, too few
+    lines to judge spacing), in which case the caller falls back to the
+    repetition check alone for this page.
+
+    PDFs don't label headers, and margins differ between books (in
+    Kathamrita the header sits at 94.6% of page height with body text
+    starting at 90%, so a fixed "top 10%" band would cut body text). So the
+    area is found per page from line spacing instead: the top (or bottom)
+    one or two lines count as header (footer) only if a gap clearly larger
+    than the page's normal line spacing separates them from the body.
+    """
+    if not frags:
+        return None
+
+    # Group fragments into visual lines (same baseline within 2 points)
+    frags.sort(key=lambda f: (-f[0], f[1]))
+    lines: list[list] = []   # [y, [texts]]
+    for y, x, t in frags:
+        if lines and abs(lines[-1][0] - y) <= 2.0:
+            lines[-1][1].append(t)
+        else:
+            lines.append([y, [t]])
+    if len(lines) < 5:
+        return None
+
+    gaps = [lines[i][0] - lines[i + 1][0] for i in range(len(lines) - 1)]
+    normal = sorted(gaps)[len(gaps) // 2]          # median line spacing
+    if normal <= 0:
+        return None
+    big = HEADER_FOOTER_GAP_FACTOR * normal
+
+    # The very top and very bottom visual lines always count as the header /
+    # footer area: they are where running heads and page numbers sit, and on
+    # equation-heavy pages the scattered formula fragments make line spacing
+    # too irregular for the gap test to recognise them (seen in Nolting's
+    # Quantum Mechanics, where a running head over a page of equations
+    # survived and blocked the chapter heading from being restored). The gap
+    # test only decides whether a SECOND line also belongs to the area, so a
+    # repeated body line just below the running head stays protected.
+    band: list[str] = [" ".join(lines[0][1]), " ".join(lines[-1][1])]
+    if len(gaps) >= 2 and gaps[1] >= big:           # header: second line too
+        band.append(" ".join(lines[1][1]))
+    if len(gaps) >= 2 and gaps[-2] >= big:          # footer: second-last line too
+        band.append(" ".join(lines[-2][1]))
+    text = " ".join(band)
+    return _compact(text), _compact(_normalize_margin_line(text))
+
+
+def _heading_form(line: str) -> str:
+    """A line reduced to its heading text: leading "Chapter 3" / "3" / "2.1"
+    numbering and a trailing page number removed, whitespace collapsed.
+    Case and punctuation are kept, so "Schrödinger Equation" (a heading)
+    and "Schrödinger equation:" (a body line) stay different."""
+    s = re.sub(r"^\s*(chapter\s+)?[\divxlc]+(\.\d+)*\.?\s+", "", line.strip(), flags=re.IGNORECASE)
+    s = re.sub(r"\s+\d+\s*$", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def strip_headers_footers(pages: list[str], margins: list[tuple[str, str] | None] | None = None) -> list[str]:
+    """
+    Removes running headers/footers from per-page text. Only the top and
+    bottom HEADER_FOOTER_ZONE_LINES lines of a page are ever touched, and a
+    line is removed only if it passes BOTH checks:
+
+    1. Position — it physically sits in that page's header/footer area
+       (margins[pno], see _page_margin_text). Skipped for a page whose
+       positions couldn't be read (margins[pno] is None).
+    2. Repetition — bare page numbers ("47", "xii", "Page 3 of 200"), or a
+       line (compared after stripping page numbers/punctuation) repeating
+       across a RUN of nearby pages: at least HEADER_FOOTER_MIN_PAGES
+       pages, each within HEADER_FOOTER_MAX_GAP pages of the next. A
+       chapter title used as a running head forms one run spanning that
+       chapter; a book title, one long run (or several).
+
+    Every copy inside a run is removed. Then, if that leaves the run's text
+    nowhere on those pages — i.e. the chapter's own opening heading was one
+    of the copies removed (it sat in the header area of its first page) —
+    the first copy is put back, so the chapter heading always survives
+    exactly once, at the right place, for chapter-boundary matching.
+
+    Copies OUTSIDE the run (table-of-contents entries, in-text mentions)
+    are left alone, and table-of-contents pages — margin lines belonging to
+    two or more OTHER pages' running headers — are skipped entirely.
+    """
+    split_pages = [p.split("\n") for p in pages]
+    margins = margins or [None] * len(split_pages)
+
+    def in_margin_area(pno: int, line: str, normalized: bool) -> bool:
+        m = margins[pno]
+        if m is None:
+            return True                      # no position data: repetition check only
+        raw_c, norm_c = m
+        needle = _compact(line) if not normalized else _compact(_normalize_margin_line(line))
+        return bool(needle) and needle in (norm_c if normalized else raw_c)
+
+    def is_page_number(pno: int, line: str) -> bool:
+        return bool(_PAGE_NUMBER_RE.match(line)) and in_margin_area(pno, line, normalized=False)
+
+    # key -> pages whose header/footer area contains it
+    zone_keys: list[dict[str, list[int]]] = []   # per page: key -> line indices (position-checked)
+    zone_text_keys: list[set[str]] = []          # per page: keys by text alone (for TOC detection)
+    key_pages: dict[str, list[int]] = {}
+    for pno, lines in enumerate(split_pages):
+        per_page: dict[str, list[int]] = {}
+        text_keys: set[str] = set()
+        for i in _margin_indices(lines):
+            if _PAGE_NUMBER_RE.match(lines[i]):
+                continue
+            key = _normalize_margin_line(lines[i])
+            if len(key) < 3:
+                continue
+            text_keys.add(key)
+            if in_margin_area(pno, lines[i], normalized=True):
+                per_page.setdefault(key, []).append(i)
+        zone_keys.append(per_page)
+        zone_text_keys.append(text_keys)
+        for key in per_page:
+            key_pages.setdefault(key, []).append(pno)
+
+    # Running headers: key -> pages in its qualifying run(s)
+    running: dict[str, set[int]] = {}
+    for key, pnos in key_pages.items():
+        pages_in_runs = {p for run in _page_runs(pnos) if len(run) >= HEADER_FOOTER_MIN_PAGES for p in run}
+        if pages_in_runs:
+            running[key] = pages_in_runs
+
+    def is_toc_like(pno: int) -> bool:
+        # Text-only on purpose: TOC entries aren't in a header area, but a
+        # page listing two or more OTHER pages' running headers is a TOC.
+        foreign = sum(1 for k in zone_text_keys[pno] if k in running and pno not in running[k])
+        return foreign >= 2
+
+    toc_pages = {pno for pno in range(len(split_pages)) if is_toc_like(pno)}
+
+    # Pass 1: drop page numbers and every in-run copy of a running header
+    drops: list[set[int]] = []
+    dropped_by_key: dict[str, list[tuple[int, list[int]]]] = {}
+    for pno, lines in enumerate(split_pages):
+        drop = {i for i in _margin_indices(lines) if is_page_number(pno, lines[i])}
+        if pno not in toc_pages:
+            for key, idxs in zone_keys[pno].items():
+                if key in running and pno in running[key]:
+                    drop.update(idxs)
+                    dropped_by_key.setdefault(key, []).append((pno, idxs))
+        drops.append(drop)
+
+    # Pass 2: if a run's text no longer appears anywhere on its pages, the
+    # chapter's own heading was removed — restore its first copy.
+    restored = 0
+    for key, run in running.items():
+        lo, hi = max(0, min(run) - HEADER_FOOTER_MAX_GAP), max(run)
+        if not dropped_by_key.get(key):
+            continue
+        # The copy to keep: the earliest one that carries no page number —
+        # the chapter's own heading ("Inductive Reasons …"), not a running
+        # head ("64 1 Inductive Reasons …"). Fall back to the earliest.
+        candidates = [(pno, i) for pno, idxs in sorted(dropped_by_key[key]) for i in idxs]
+        bare = [c for c in candidates if not re.search(r"\d", split_pages[c[0]][c[1]])]
+        pno, keep_i = (bare or candidates)[0]
+        target = _heading_form(split_pages[pno][keep_i])
+        # Already present elsewhere as a real heading? Compared on the exact
+        # heading text (case and punctuation kept): the loose key would also
+        # match body lines like "Schrödinger equation:" and table-of-contents
+        # entries, which must NOT stop the real heading from being restored.
+        survives = any(
+            _heading_form(ln) == target and not _is_toc_line(ln)
+            for p in range(lo, hi + 1) if p not in toc_pages
+            for i, ln in enumerate(split_pages[p]) if i not in drops[p]
+        )
+        if not survives:
+            drops[pno].discard(keep_i)
+            restored += 1
+
+    cleaned = ["\n".join(ln for i, ln in enumerate(lines) if i not in drops[pno])
+               for pno, lines in enumerate(split_pages)]
+
+    if running or any(drops):
+        with_pos = sum(1 for m in margins if m is not None)
+        logger.info("Header/footer removal: %d line(s) removed, %d heading(s) restored; "
+                    "position data on %d/%d pages; running headers: %s; TOC-like pages: %s",
+                    sum(len(d) for d in drops), restored, with_pos, len(split_pages),
+                    sorted(running)[:10], sorted(toc_pages)[:10])
+    return cleaned
+
+
 def extract_text_from_pdf(pdf_path: str) -> str:
     try:
         reader = PdfReader(pdf_path)
-        text = ""
+        pages, margins = [], []
         for page in reader.pages:
-            try:
-                text += (page.extract_text() or "") + "\n"
-            except Exception:
-                pass
-        return text.strip()
+            text, frags = _extract_page_with_positions(page)
+            pages.append(text)
+            margins.append(_page_margin_text(frags))
+        pages = strip_headers_footers(pages, margins)
+        return "\n".join(pages).strip()
     except Exception as ex:
         logger.error("Failed to read PDF %s: %s", pdf_path, ex)
         return ""
@@ -335,6 +597,31 @@ class ChapterResolutionError(Exception):
         self.occurrences = occurrences or []
 
 
+_TOC_LINE_RE = re.compile(r"(\.{3,}|…|\s)\s*[\divxlcdm]{1,5}\s*$", re.IGNORECASE)
+
+
+def _is_toc_line(line: str) -> bool:
+    """True for a table-of-contents style line: ends with a page number
+    (often after dot leaders), e.g. "2 Schrödinger Equation ....... 72"."""
+    return bool(_TOC_LINE_RE.search(line.strip())) and len(line.strip().split()) > 1
+
+
+def _line_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    return line_start, (len(text) if line_end == -1 else line_end)
+
+
+def _is_whole_line(text: str, pos: int, length: int) -> bool:
+    """True if text[pos:pos+length] is the entire line it sits on (ignoring
+    surrounding whitespace)."""
+    line_start = text.rfind("\n", 0, pos) + 1
+    line_end = text.find("\n", pos + length)
+    if line_end == -1:
+        line_end = len(text)
+    return not text[line_start:pos].strip() and not text[pos + length:line_end].strip()
+
+
 def resolve_chapter_boundaries(full_text: str, chapter_names: list[str]) -> list[dict]:
     """
     Manually-entered chapter names (see Add Book) are the ONLY source of
@@ -344,12 +631,16 @@ def resolve_chapter_boundaries(full_text: str, chapter_names: list[str]) -> list
     what defines the chapter's boundary for later chunk tagging.
 
     A name is only accepted as a boundary if it appears EXACTLY ONCE in
-    the text. If it's missing entirely, or appears more than once (e.g.
-    once in a table of contents, once as the real chapter heading — this
-    exact ambiguity showed up for real with "Our World Mission" in Bunch
-    of Thoughts earlier in this project), this raises rather than guessing
-    — the admin needs to either fix a typo or make the name more specific
-    (e.g. include a bit more surrounding text) so it's genuinely unique.
+    the text — or, when it appears several times, if exactly ONE of those
+    copies is a whole line on its own (the real heading; a TOC entry with
+    a page number/dot leaders, or a mention inside a sentence, isn't).
+    PDF running headers/footers are already stripped by
+    extract_text_from_pdf, so a chapter title repeated at the top of every
+    page no longer counts. If it's missing entirely, or still ambiguous
+    (e.g. "Our World Mission" in Bunch of Thoughts, where the TOC line was
+    also a bare line), this raises rather than guessing — the admin needs
+    to either fix a typo or make the name more specific (e.g. include a
+    bit more surrounding text) so it's genuinely unique.
 
     Returns [{"name": ..., "start_pos": ...}, ...] sorted by position —
     ready for chunk-to-chapter tagging (a later phase of this project,
@@ -357,14 +648,16 @@ def resolve_chapter_boundaries(full_text: str, chapter_names: list[str]) -> list
     """
     boundaries = []
     for name in chapter_names:
-        positions = []
-        start = 0
-        while True:
-            pos = full_text.find(name, start)
-            if pos == -1:
-                break
-            positions.append(pos)
-            start = pos + 1
+        # Match the name with flexible whitespace, so a heading broken over
+        # two lines in the PDF ("Fundamentals of Quantum Mechanics" /
+        # "(Dirac-Formalism)") still matches the name typed on one line.
+        words = name.split()
+        if not words:
+            continue
+        pattern = re.compile(r"\s+".join(re.escape(w) for w in words))
+        matches = [(m.start(), m.end()) for m in pattern.finditer(full_text)]
+        positions = [m[0] for m in matches]
+        match_end = dict(matches)
 
         if not positions:
             raise ChapterResolutionError(
@@ -373,8 +666,23 @@ def resolve_chapter_boundaries(full_text: str, chapter_names: list[str]) -> list
                 chapter_name=name,
             )
         if len(positions) > 1:
+            # Prefer the copy that stands alone on its own line — the real
+            # chapter heading. Table-of-contents entries usually carry a
+            # page number or dot leaders on the same line, and in-text
+            # mentions sit inside a sentence, so neither is a whole line.
+            # 1) Drop table-of-contents entries (line ends in a page number).
+            not_toc = [p for p in positions
+                       if not _is_toc_line(full_text[slice(*_line_bounds(full_text, p, match_end[p]))])]
+            if not_toc:
+                positions = not_toc
+        if len(positions) > 1:
+            # 2) Prefer the copy that is the whole line(s) on its own.
+            whole_line = [p for p in positions if _is_whole_line(full_text, p, match_end[p] - p)]
+            if len(whole_line) == 1:
+                positions = whole_line
+        if len(positions) > 1:
             occurrences = [
-                {"start_pos": p, "context": full_text[max(0, p - 40):p + len(name) + 40].replace("\n", " ")}
+                {"start_pos": p, "context": full_text[max(0, p - 40):match_end[p] + 40].replace("\n", " ")}
                 for p in positions
             ]
             raise ChapterResolutionError(
@@ -762,7 +1070,18 @@ def embed_pdf(pdf_path: str, db, force: bool = False, progress_cb: ProgressCallb
     chunk_chapters = None
     saved_chapters = (existing_meta or {}).get(ReviewField.CHAPTERS)
     if saved_chapters:
-        chunk_chapters = tag_chunks_with_chapters(text, chunks, saved_chapters)
+        # Re-locate each chapter by NAME in the text being embedded now,
+        # rather than trusting the saved start_pos: positions saved before
+        # header/footer removal (or any other extraction change) point into
+        # a different version of the text. Falls back to the saved
+        # positions only if a name no longer resolves uniquely.
+        try:
+            boundaries = resolve_chapter_boundaries(text, [c["name"] for c in saved_chapters])
+        except ChapterResolutionError as ex:
+            logger.warning("Chapter re-resolution failed for %s (%s) — using saved positions",
+                           file_name, ex)
+            boundaries = saved_chapters
+        chunk_chapters = tag_chunks_with_chapters(text, chunks, boundaries)
 
     try:
         vectors = _embed_chunks(chunks, file_name, progress_cb=progress_cb)

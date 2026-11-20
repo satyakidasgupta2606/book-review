@@ -312,6 +312,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
           <option value="model">Model</option>
           <option value="embed">Embed</option>
           <option value="rank">Rank</option>
+          <option value="tts">Voice (TTS)</option>
         </select>
         <div ref={searchBoxRef} style={{ position: "relative", flex: 1 }}>
           <div style={{ display: "flex", alignItems: "center", position: "relative" }}>
@@ -445,16 +446,24 @@ export default function UpdateModelPage({ onModelsChanged }) {
                           <option value="model">Model</option>
                           <option value="embed">Embed</option>
                           <option value="rank">Rank</option>
+                          <option value="tts">Voice (TTS)</option>
                         </select>
                       </div>
-                      <div>
-                        <label>Display Name</label>
-                        <input
-                          type="text"
-                          value={editDisplayName}
-                          onChange={(e) => setEditDisplayName(e.target.value)}
-                          disabled={rowBusy}
-                        />
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                        <div>
+                          <label>Model Id</label>
+                          {/* Fixed once created — it's the Firestore key prices and usage are recorded under. */}
+                          <input type="text" value={m.model_id} disabled />
+                        </div>
+                        <div>
+                          <label>Display Name</label>
+                          <input
+                            type="text"
+                            value={editDisplayName}
+                            onChange={(e) => setEditDisplayName(e.target.value)}
+                            disabled={rowBusy}
+                          />
+                        </div>
                       </div>
                       {editModelType === "rank" && (
                         <div>
@@ -538,9 +547,6 @@ export default function UpdateModelPage({ onModelsChanged }) {
                       </div>
                     ))}
 
-                    <div style={{ fontSize: "0.78rem", color: "#7A8FA6", marginTop: 12 }}>
-                      Model Id: {m.model_id}
-                    </div>
 
                     {rowError && <div className="embed-status-error" style={{ marginTop: 10 }}>⚠️ {rowError}</div>}
                     {rowMessage && <div className="embed-status-ok" style={{ marginTop: 10 }}>✅ {rowMessage}</div>}

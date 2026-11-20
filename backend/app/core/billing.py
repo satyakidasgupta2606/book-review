@@ -191,6 +191,16 @@ def catalog_rows(registered: list[dict]) -> list[dict]:
         rows.append({"type": "rank", "name": m.get("display_name") or m["model_id"], "free": free,
                      "price_text": text, "rerank_key": m["model_id"] if key else None,
                      "choosable": choose_rank if key else "No — not linked to a sidebar option"})
+    for m in registered:
+        if m.get("model_type") != "tts":
+            continue
+        e = _rank_price_entry({**m, "billing": "token"})
+        text = (f"{_inr(e['in_per_1m'])} per 1M input tokens · {_inr(e['out_per_1m'])} per 1M audio tokens "
+                f"(≈ {_inr(e['out_per_1m'] * 25 * 60 / 1_000_000)} per minute of audio)")
+        rows.append({"type": "tts", "name": m.get("display_name") or m["model_id"],
+                     "free": e["in_per_1m"] == 0 and e["out_per_1m"] == 0, "price_text": text,
+                     "rerank_key": None,
+                     "choosable": "Used by 🎙️ Teacher voice on saved queries (made once, then replayed free)"})
     return rows
 
 

@@ -135,6 +135,13 @@ class RagQueryRequest(BaseModel):
     rerank_model: str | None = None  # "Rank passages with" dropdown:
                               # none | gemini | cohere | bge.
                               # None/omitted = similarity order only.
+    whole_chapter: bool = False      # "Whole chapter lesson": teach every section of
+                              # the selected chapter in book order, one AI call per
+                              # section (see app/core/chapter_lesson.py). Needs
+                              # chapter + exactly one book; k / ranking are unused.
+    lesson_minutes: int = 30         # target lecture length at ~140 spoken words/min (5-120)
+    include_exercises: bool = False  # whole_chapter only: also teach Exercises /
+                              # Self-Examination sections (left out by default)
     use_google_search: bool = False  # Part 4 — external sourcing via
                               # Gemini's native Google Search grounding.
                               # Only takes effect when chapter is also set
@@ -174,7 +181,7 @@ class PricingScheduleEntry(BaseModel):
 class ModelPricingRequest(BaseModel):
     model_id: str          # technical identifier passed to init_chat_model(), e.g. "provider:model-name"
     display_name: str = "" # friendly label shown in dropdowns — falls back to model_id if blank
-    model_type: str = "model"  # "model" (chat LLM, selectable in the sidebar) | "embed" | "rank".
+    model_type: str = "model"  # "model" (chat LLM, selectable in the sidebar) | "embed" | "rank" | "tts" (teacher voice).
                            # Embed/Rank entries exist only to carry a price shown and charged on the
                            # Payment page; they are never offered as a chat model.
     gst_pct: float = 0.0     # retired: GST and service charge are now global top-up settings
@@ -273,7 +280,7 @@ class WalletBalance(BaseModel):
 
 
 class CatalogRow(BaseModel):
-    type: str            # "model" | "embed" | "rank"
+    type: str            # "model" | "embed" | "rank" | "tts"
     name: str
     price_text: str
     free: bool = False

@@ -36,6 +36,12 @@ html, body, #root {
     max-width: 1300px;
     margin: 0 auto;
     width: 100%;
+    /* A flex item never shrinks below its widest unbreakable content by default
+       (min-width: auto). Without this, one wide element (a long chapter option,
+       an equation with no spaces) widened the whole page past the screen and
+       pushed the right-hand buttons (PDF, delete) out of view. */
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .sidebar {

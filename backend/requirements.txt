@@ -44,3 +44,5 @@ razorpay
 # BGE reranker (optional feature) + RAM check
 sentence-transformers
 psutil
+google-genai>=2.25.0
+lameenc>=1.7

@@ -6,6 +6,7 @@ const TYPE_BADGE = {
   model: { label: "Model", bg: "#16324A", fg: "#7DB7F0" },
   embed: { label: "Embed", bg: "#1F3B2D", fg: "#6FD1A0" },
   rank:  { label: "Rank",  bg: "#41301A", fg: "#F5B35B" },
+  tts:   { label: "Voice", bg: "#3A2147", fg: "#D59CF5" },
 };
 
 const cell = { padding: "8px 10px", verticalAlign: "top", borderBottom: "1px solid #1E3448" };
@@ -78,6 +79,7 @@ export default function PaymentPage({ selectedModel, rerankModel, onPaymentCompl
   function nowText(row) {
     if (row.type === "model") return row.model_id === selectedModel ? "✓ selected" : "";
     if (row.type === "embed") return "✓ in use";
+    if (row.type === "tts") return "🎙️ Teacher voice";
     return row.rerank_key && row.rerank_key === rerankModel ? "✓ in use" : "";
   }
 

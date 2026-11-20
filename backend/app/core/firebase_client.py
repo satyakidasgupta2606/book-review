@@ -280,6 +280,19 @@ def get_analysis_record(db, record_id: str) -> dict | None:
         return None
 
 
+def update_analysis_record(db, record_id: str, fields: dict) -> bool:
+    """Merges extra fields into a saved-query record (e.g. the teacher-voice MP3's
+    audio_path, length and cost once it has been generated)."""
+    if db is None:
+        return False
+    try:
+        db.collection(COLLECTION_QUERY_ANALYSES).document(record_id).set(fields, merge=True)
+        return True
+    except Exception:
+        logger.exception("update_analysis_record failed for %s", record_id)
+        return False
+
+
 def delete_analysis_record(db, record_id: str) -> bool:
     """Deletes a saved-query Firestore record. Does NOT delete the PDF
     file itself — see the /export/history/{id} endpoint, which fetches

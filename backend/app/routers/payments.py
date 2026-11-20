@@ -59,8 +59,12 @@ def get_pricing(user: dict = Depends(get_current_user)):
 def upsert_pricing(body: ModelPricingRequest, user: dict = Depends(require_admin)):
     if not body.model_id.strip():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Model name is required.")
-    if body.model_type not in ("model", "embed", "rank"):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Model Type must be Model, Embed or Rank.")
+    if body.model_type not in ("model", "embed", "rank", "tts"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Model Type must be Model, Embed, Rank or Voice (TTS).")
+    if body.model_type == "tts" and not body.model_id.strip().startswith("google_genai:"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "A Voice (TTS) entry's Model Id must start with google_genai: "
+                            "(e.g. google_genai:gemini-3.8-flash-lite-tts).")
     # A chat model must have real prices on both sides; an Embed entry has no output
     # side and a free Rank entry (e.g. a local BGE) has no price at all — those may be 0.
     strict = body.model_type == "model"

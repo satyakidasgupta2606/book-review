@@ -214,7 +214,7 @@ GST_PCT            = 18.0   # charged on (amount + service charge)
 # stateless/multi-instance deployment): local disk is ephemeral there and
 # doesn't survive a redeploy, restart, or scale-out to a second instance.
 # See app/core/storage.py for the actual read/write abstraction this drives.
-STORAGE_BACKEND = "local"
+STORAGE_BACKEND = os.getenv("STORAGE_BACKEND", "local")  # Cloud Run sets gcs via --set-env-vars
 GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME", "")
 # Local scratch space used even in "gcs" mode — FAISS's own read/write API
 # only understands local files, so a GCS-backed index still gets
@@ -224,3 +224,19 @@ GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME", "")
 LOCAL_CACHE_DIR = os.path.join(BASE_DIR, "_gcs_cache")
 
 
+
+
+# ── Teacher voice (Gemini TTS, app/core/tts.py) ──────────────────────────────
+# The model and its prices come from the Voice (TTS) entry in Masters; these are
+# the voice's settings. GOOGLE_API_KEY (in .env) is used for the calls.
+TTS_VOICE         = "Charon"      # one of Gemini's prebuilt voices
+TTS_STYLE         = (
+    "an experienced, warm university lecturer explaining to a class: unhurried and clear, "
+    "genuinely interested in the subject, with natural rises and falls in pitch; slightly "
+    "stress key terms and results, pause briefly after each equation and before a new idea, "
+    "and sound encouraging rather than monotonous"
+)
+TTS_API_VERSION   = "v1beta"      # the TTS models are served on v1beta
+TTS_PARALLEL      = 1             # parts recorded at the same time (preview models have low per-minute limits)
+TTS_RETRIES       = 6             # attempts per part on rate limits / server errors (waits 20, 40, 60, 80, 90 s)
+TTS_CHUNK_CHARS   = 2500          # text per request, ≈ 3 minutes of speech

@@ -417,7 +417,12 @@ def update_book(file_name: str, body: UpdateBookRequest, user: dict = Depends(re
     shape embed_pdf() would have written) instead of a partial merge —
     which also self-heals any already-malformed doc the next time it's saved.
     """
-    if not faiss_index_exists(file_name):
+    # A book is editable if it has a FAISS index OR a Firestore record. A
+    # book whose embed never finished (e.g. stopped by chapter validation)
+    # has metadata but no index yet — Book Details lists it, so its
+    # title/author/etc. must be editable too, not reported as "not found".
+    has_index = faiss_index_exists(file_name)
+    if not has_index and not get_review_meta(init_firebase(), file_name):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Book not found.")
 
     title = body.title.strip() if body.title is not None else None
@@ -477,7 +482,7 @@ def update_book(file_name: str, body: UpdateBookRequest, user: dict = Depends(re
         category=meta.get(ReviewField.CATEGORY),
         chunk_count=meta.get(ReviewField.CHUNK_COUNT),
         embedded_at=meta.get(ReviewField.EMBEDDED_AT),
-        is_embedded=True,
+        is_embedded=has_index,
     )
 
 

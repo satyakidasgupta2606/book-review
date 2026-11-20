@@ -7,7 +7,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.config import RETRIEVAL_K, ReviewField
-from app.core import query_engine
+from app.core import chapter_lesson, query_engine
 from app.core.embedder import embed_query_paced, load_vectorstores
 from app.config import EMBEDDING_MODEL
 from app.core.billing import (MissingPriceError, embedding_cost_usd, get_service_prices,
@@ -66,6 +66,12 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                            "Chapter scoping requires exactly one book to be selected — "
                            "different books have unrelated chapter names.")
+    if body.whole_chapter:
+        if not body.chapter or len(body.books) != 1:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                               "Whole chapter lesson needs one book and one chapter selected.")
+        if not (5 <= body.lesson_minutes <= 120):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Lesson length must be between 5 and 120 minutes.")
     # Backend-enforced, not just a hidden checkbox — grounding has a real,
     # separately-billed cost this app's credit system can't track (see
     # invoke_tracked's docstring), so this can't be left to a UI-only
@@ -87,13 +93,15 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
 
         # Embed/Rank prices come only from Masters. Check everything this query will be
         # charged for BEFORE spending anything, and say exactly what's missing.
+        # (A whole-chapter lesson neither embeds the question nor ranks passages.)
         service_prices = get_service_prices(db)
-        try:
-            require_embed_price(service_prices)
-            if body.rerank_model not in (None, "none"):
-                require_rank_price(service_prices, body.rerank_model)
-        except MissingPriceError as ex:
-            raise RuntimeError(str(ex))
+        if not body.whole_chapter:
+            try:
+                require_embed_price(service_prices)
+                if body.rerank_model not in (None, "none"):
+                    require_rank_price(service_prices, body.rerank_model)
+            except MissingPriceError as ex:
+                raise RuntimeError(str(ex))
 
         # Only the selected books get deserialized — see embedder.load_vectorstores.
         vectorstores = load_vectorstores(body.books)
@@ -109,6 +117,28 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
         if _pricing.get("model_type", "model") != "model":
             raise RuntimeError("The selected entry is not a chat model. Pick a model of type Model.")
         llm = get_llm(body.model, max_tokens=int(_pricing.get("max_tokens", 0) or 0))
+
+        if body.whole_chapter:
+            file_name, vs = next(iter(vectorstores.items()))
+            book_meta = next((m for m in review_meta if m.get(ReviewField.FILE_NAME) == file_name), {})
+            lesson = chapter_lesson.build_lesson(
+                body.question, file_name, vs, body.chapter, book_meta, llm, session_id,
+                minutes=body.lesson_minutes, db=db, email=user["email"], model_id=body.model,
+                max_tokens=body.max_tokens, include_exercises=body.include_exercises,
+                progress_cb=lambda done, total, title: update_progress(
+                    job.id, mode="lesson", section=done, total=total, title=title))
+            return {
+                **lesson,
+                "blocks": query_engine.parse_answer_to_blocks(lesson["answer"]),
+                "external_sources_used": False,
+                "web_citations": [],
+                "rerank_used": "none",
+                "rerank_label": "",
+                "rerank_note": "",
+                "search_question": "Whole chapter, in book order (no similarity search)",
+                "rerank_raw": "",
+            }
+
         vs_items = list(vectorstores.items())
         batches = [dict(vs_items[i:i + _BATCH_SIZE]) for i in range(0, len(vs_items), _BATCH_SIZE)]
 

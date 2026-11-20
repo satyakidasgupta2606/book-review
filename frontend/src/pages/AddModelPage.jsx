@@ -55,6 +55,9 @@ export default function AddModelPage({ onModelsChanged }) {
     if (modelType === "rank" && !/^(cohere|bge|google_genai):/i.test(modelId.trim())) {
       return setError("A Rank entry's Model Id must start with cohere:, bge: or google_genai:.");
     }
+    if (modelType === "tts" && !/^google_genai:/i.test(modelId.trim())) {
+      return setError("A Voice (TTS) entry's Model Id must start with google_genai:.");
+    }
     const perSearch = modelType === "rank" && billing === "search";
     if (!displayName.trim()) return setError("Display Name is required.");
 
@@ -127,7 +130,15 @@ export default function AddModelPage({ onModelsChanged }) {
           <option value="model">Model</option>
           <option value="embed">Embed</option>
           <option value="rank">Rank</option>
+          <option value="tts">Voice (TTS)</option>
         </select>
+        {modelType === "tts" && (
+          <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
+            The voice used by 🎙️ Teacher on saved queries. Model Id must start with <b>google_genai:</b>
+            {" "}(e.g. google_genai:gemini-3.8-flash-lite-tts). Output price is per audio token
+            (25 audio tokens = 1 second), e.g. Input 0.50 per 1,000,000 and Output 6.00 per 1,000,000.
+          </div>
+        )}
         {modelType === "embed" && (
           <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
             Sets the price charged for embedding each question. Output price can be 0.
@@ -153,7 +164,7 @@ export default function AddModelPage({ onModelsChanged }) {
         <label>Model Id</label>
         <input
           type="text"
-          placeholder={modelType === "rank" ? "cohere:rerank-v3.5" : "provider:model-name"}
+          placeholder={modelType === "rank" ? "cohere:rerank-v3.5" : modelType === "tts" ? "google_genai:gemini-3.8-flash-lite-tts" : "provider:model-name"}
           value={modelId}
           onChange={(e) => setModelId(e.target.value)}
           disabled={saving}
@@ -163,7 +174,7 @@ export default function AddModelPage({ onModelsChanged }) {
         <label>Display Name</label>
         <input
           type="text"
-          placeholder={modelType === "rank" ? "Cohere Rerank 3.5" : modelType === "embed" ? "Gemini Embedding 2" : "Gemini 2.5 Flash Lite"}
+          placeholder={modelType === "rank" ? "Cohere Rerank 3.5" : modelType === "tts" ? "Gemini 3.8 Flash-Lite TTS" : modelType === "embed" ? "Gemini Embedding 2" : "Gemini 2.5 Flash Lite"}
           value={displayName}
           onChange={(e) => setDisplayName(e.target.value)}
           disabled={saving}

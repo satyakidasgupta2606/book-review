@@ -7,19 +7,31 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from app.core import storage
+import logging
+import threading
+
+from app.core import storage, tts
+from app.core.billing import token_cost_usd
 from app.core.firebase_client import (
+    charge_wallet,
     delete_analysis_record,
     get_analysis_record,
     get_analysis_records,
     get_model_pricing,
     get_review_meta,
+    get_wallet_balance,
     init_firebase,
+    list_model_pricing,
     save_analysis_record,
+    update_analysis_record,
 )
+from app.core.token_tracker import log_usage
+from app.jobs import create_job, get_job, run_in_background, update_progress
 from app.core.pdf_export import generate_response_pdf
 from app.config import ReviewField
-from app.deps import get_current_user, require_admin
+from app.deps import get_current_user, get_session_id, require_admin
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/export", tags=["export"])
 
@@ -164,16 +176,192 @@ def delete_history_entry(record_id: str, user: dict = Depends(require_admin)):
     if not record:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
 
-    pdf_path = record.get("pdf_path")
-    if pdf_path:
-        # Best-effort — if the PDF is already gone (or storage hiccups),
-        # the Firestore record should still be deletable rather than
-        # getting stuck because of an orphaned/already-missing file.
+    for key in ("pdf_path", "audio_path"):
+        path = record.get(key)
+        if path:
+            # Best-effort — if the file is already gone (or storage hiccups),
+            # the Firestore record should still be deletable rather than
+            # getting stuck because of an orphaned/already-missing file.
+            try:
+                storage.delete_file(path)
+            except Exception:
+                pass
+    if record.get("pdf_path"):                   # unfinished teacher-voice pieces, if any
         try:
-            storage.delete_file(pdf_path)
+            storage.delete_prefix(record["pdf_path"].rsplit(".", 1)[0] + "_teacher_parts/")
         except Exception:
             pass
 
     if not delete_analysis_record(db, record_id):
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not delete this saved query.")
     return {"deleted": record_id}
+
+
+# ─── Teacher voice (Gemini TTS) ─────────────────────────────────────────────────
+# One MP3 per saved query, made the first time someone asks for it and stored next
+# to the PDF; after that it is just streamed back. The user who creates it pays.
+
+_tts_running: dict[str, str] = {}      # record_id -> job_id, so two clicks share one job
+_tts_lock = threading.Lock()
+
+
+def _tts_pricing(db) -> dict:
+    registered = list_model_pricing(db)
+    entries = [m for m in registered if m.get("model_type") == "tts"]
+    if not entries:
+        wrong = next((m for m in registered if "tts" in (m.get("model_id") or "").lower()), None)
+        if wrong:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                f"Teacher voice isn't set up: \"{wrong.get('display_name') or wrong['model_id']}\" "
+                                f"is registered with Model Type \"{wrong.get('model_type', 'model')}\", not "
+                                f"\"Voice (TTS)\". Model Type can't be changed after saving, so delete it in "
+                                f"Masters and add it again with Model Type = Voice (TTS).")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Teacher voice isn't set up: an admin needs to add a Voice (TTS) model "
+                            "in Masters (e.g. google_genai:gemini-3.8-flash-lite-tts) with its prices.")
+    entries.sort(key=lambda m: m.get("model_id", ""))
+    mid = entries[0]["model_id"]
+    return get_model_pricing(db, mid) or entries[0]
+
+
+class _PartStore:
+    """Where recorded pieces wait until the whole lesson is done (see tts.synthesise_mp3)."""
+
+    def __init__(self, prefix: str):
+        self.prefix = prefix
+
+    def _path(self, key: str) -> str:
+        return f"{self.prefix}/{key}.mp3"
+
+    def has(self, key: str) -> bool:
+        return storage.file_exists(self._path(key))
+
+    def get(self, key: str) -> bytes | None:
+        try:
+            return storage.download_bytes(self._path(key)) if self.has(key) else None
+        except Exception:
+            return None
+
+    def put(self, key: str, data: bytes) -> None:
+        storage.upload_bytes(data, self._path(key))
+
+    def delete(self, key: str) -> None:
+        try:
+            storage.delete_file(self._path(key))
+        except Exception:
+            pass
+
+
+class TeacherAudioRequest(BaseModel):
+    confirm: bool = False   # False: only report whether audio exists, or what it would cost
+
+
+@router.post("/history/{record_id}/teacher-audio")
+def teacher_audio(record_id: str, body: TeacherAudioRequest, user: dict = Depends(get_current_user)):
+    """
+    Returns one of:
+      {"status": "ready", "audio_path", "seconds"}           — already made
+      {"status": "running", "job_id"}                        — being made (poll /jobs)
+      {"status": "estimate", "minutes", "cost_usd", "model"} — confirm=False and not made yet
+    """
+    db = init_firebase()
+    record = get_analysis_record(db, record_id)
+    if not record:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
+    path = record.get("audio_path")
+    if path and storage.file_exists(path):
+        return {"status": "ready", "audio_path": path, "seconds": record.get("audio_seconds")}
+    with _tts_lock:
+        running = _tts_running.get(record_id)
+        if running and (j := get_job(running)) and j.status in ("pending", "running"):
+            return {"status": "running", "job_id": running}
+
+    text = (record.get("answer") or "").strip()
+    if not text:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This saved query has no answer text to read.")
+    pricing = _tts_pricing(db)
+    model_id = pricing["model_id"]
+    api_model = model_id.split(":", 1)[1] if ":" in model_id else model_id
+    base = (record.get("pdf_path") or f"{_ANALYSIS_ROOT}/audio/{record_id}.pdf").rsplit(".", 1)[0]
+    store = _PartStore(f"{base}_teacher_parts")
+    parts = tts.plan_parts(text, api_model)
+    saved = [p for p in parts if store.has(p["key"])]
+    remaining = [p for p in parts if not store.has(p["key"])]
+    est = tts.estimate(remaining, pricing)
+    if not body.confirm:
+        return {"status": "estimate", **est, "model": pricing.get("display_name") or model_id,
+                "parts_total": len(parts), "parts_saved": len(saved),
+                "minutes_total": tts.estimate(parts, pricing)["minutes"]}
+
+    email = user["email"]
+    balance = get_wallet_balance(db, email)
+    if balance is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Could not read your balance. Please try again.")
+    if balance < est["cost_usd"]:
+        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
+                            f"The teacher voice needs about ${est['cost_usd']:.2f}; your balance is "
+                            f"${balance:.4f}. Please top up to continue.")
+
+    session_id = get_session_id(user)
+    job = create_job()
+    with _tts_lock:
+        _tts_running[record_id] = job.id
+    label = f"Teacher voice ({(pricing.get('display_name') or model_id).split(':')[-1]})"
+
+    def _work():
+        update_progress(job.id, done=0, total=0, label="Preparing the text")
+        spent = {"usd": 0.0}
+
+        def on_piece(done, total, inp, out):
+            if inp or out:                       # saved pieces reused from an earlier attempt cost nothing
+                cost = token_cost_usd(pricing, inp, out)
+                spent["usd"] += cost
+                charge_wallet(db, email, cost, kind="tts", label=label,
+                              input_tokens=inp, output_tokens=out, detail=model_id)
+                log_usage(session_id, label, inp, out, estimated=False, cost_usd=cost)
+            update_progress(job.id, done=done, total=total, label=f"Recording part {done}/{total}")
+
+        try:
+            res = tts.synthesise_mp3(
+                parts, api_model, store, on_chunk_done=on_piece,
+                on_wait=lambda part, secs, attempt: update_progress(
+                    job.id, label=f"Google is limiting requests — part {part}: retry {attempt} "
+                                  f"in {secs}s (saved parts are kept)"))
+        except Exception as ex:
+            done = sum(1 for p in parts if store.has(p["key"]))
+            raise RuntimeError(
+                f"{ex} — {done} of {len(parts)} parts are saved; click 🎙️ Teacher again to "
+                f"continue from there (saved parts aren't charged again).")
+        finally:
+            with _tts_lock:
+                _tts_running.pop(record_id, None)
+
+        audio_path = f"{base}_teacher.mp3"
+        storage.upload_bytes(res["mp3"], audio_path)
+        try:                                     # the pieces are now inside the full MP3
+            storage.delete_prefix(store.prefix)
+        except Exception:
+            logger.warning("Could not remove teacher-voice parts under %s", store.prefix)
+        update_analysis_record(db, record_id, {
+            "audio_path": audio_path, "audio_seconds": res["seconds"],
+            "audio_model": model_id, "audio_voice": tts.TTS_VOICE,
+            "audio_cost_usd": round(spent["usd"], 6),
+            "audio_created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        return {"audio_path": audio_path, "seconds": res["seconds"], "cost_usd": round(spent["usd"], 6)}
+
+    run_in_background(job.id, _work)
+    return {"status": "running", "job_id": job.id}
+
+
+@router.get("/teacher-audio")
+def download_teacher_audio(path: str = Query(...), user: dict = Depends(get_current_user)):
+    """Streams a saved teacher-voice MP3. Same path check as /download-analysis."""
+    if not (path.startswith(f"{_ANALYSIS_ROOT}/") and path.endswith("_teacher.mp3")):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid audio path.")
+    try:
+        data = storage.download_bytes(path)
+    except FileNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That audio file no longer exists.")
+    return Response(content=data, media_type="audio/mpeg",
+                    headers={"Content-Disposition": f'inline; filename="{path.rsplit("/", 1)[-1]}"'})
