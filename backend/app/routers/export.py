@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+import json
 import logging
 import threading
 
@@ -76,6 +77,12 @@ class SaveAnalysisRequest(BaseModel):
     answer: str
     books: list[str]  # admin may have selected more than one — see save_analysis_record's docstring
     model: str
+    # The prompts that produced the answer (book passages + instructions). Saved next to the
+    # PDF so the classroom AI can answer students' questions from the same material.
+    prompts: list[str] = []
+    # The chapter the query was confined to (Whole chapter lesson or a chapter pick), so a class
+    # can limit its book search to that chapter.
+    chapter: str | None = None
 
 
 @router.post("/save-analysis")
@@ -123,8 +130,19 @@ def save_analysis(body: SaveAnalysisRequest, user: dict = Depends(require_admin)
     pdf_bytes = generate_response_pdf(body.question, body.answer, model_name=model_name)
     storage.upload_bytes(pdf_bytes, pdf_path)
 
-    save_analysis_record(db, book_title, book_file_name, body.model, model_name, body.question, pdf_path,
-                         answer=body.answer)
+    record_id = save_analysis_record(db, book_title, book_file_name, body.model, model_name, body.question,
+                                     pdf_path, answer=body.answer)
+
+    prompts = [p for p in (body.prompts or []) if (p or "").strip()]
+    if record_id and prompts:
+        context_path = pdf_path.rsplit(".", 1)[0] + "_context.json"
+        storage.upload_bytes(
+            json.dumps({"question": body.question, "model": body.model, "prompts": prompts},
+                       ensure_ascii=False).encode("utf-8"),
+            context_path)
+        update_analysis_record(db, record_id, {"context_path": context_path})
+    if record_id and (body.chapter or "").strip():
+        update_analysis_record(db, record_id, {"chapter": body.chapter.strip()})
 
     return {"pdf_path": pdf_path, "book_title": book_title, "model_name": model_name}
 
@@ -176,7 +194,7 @@ def delete_history_entry(record_id: str, user: dict = Depends(require_admin)):
     if not record:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
 
-    for key in ("pdf_path", "audio_path"):
+    for key in ("pdf_path", "audio_path", "context_path"):
         path = record.get(key)
         if path:
             # Best-effort — if the file is already gone (or storage hiccups),
@@ -186,11 +204,12 @@ def delete_history_entry(record_id: str, user: dict = Depends(require_admin)):
                 storage.delete_file(path)
             except Exception:
                 pass
-    if record.get("pdf_path"):                   # unfinished teacher-voice pieces, if any
-        try:
-            storage.delete_prefix(record["pdf_path"].rsplit(".", 1)[0] + "_teacher_parts/")
-        except Exception:
-            pass
+    if record.get("pdf_path"):                   # unfinished teacher-voice pieces, lecture index
+        for suffix in ("_teacher_parts/", "_lecture_index/"):
+            try:
+                storage.delete_prefix(record["pdf_path"].rsplit(".", 1)[0] + suffix)
+            except Exception:
+                pass
 
     if not delete_analysis_record(db, record_id):
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not delete this saved query.")
@@ -365,3 +384,43 @@ def download_teacher_audio(path: str = Query(...), user: dict = Depends(get_curr
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That audio file no longer exists.")
     return Response(content=data, media_type="audio/mpeg",
                     headers={"Content-Disposition": f'inline; filename="{path.rsplit("/", 1)[-1]}"'})
+
+
+# ─── 🧩 Embed lecture (classroom search by meaning) ──────────────────────────
+
+class LectureIndexRequest(BaseModel):
+    chunk_size: int
+
+
+@router.get("/lecture-index-settings")
+def lecture_index_settings(user: dict = Depends(get_current_user)):
+    """Slider limits and default for the lecture chunk size (config.py)."""
+    from app.config import (LECTURE_CHUNK_DEFAULT, LECTURE_CHUNK_MAX, LECTURE_CHUNK_MIN,
+                            LECTURE_CHUNK_OVERLAP, LECTURE_CHUNK_STEP)
+    return {"default": LECTURE_CHUNK_DEFAULT, "min": LECTURE_CHUNK_MIN, "max": LECTURE_CHUNK_MAX,
+            "step": LECTURE_CHUNK_STEP, "overlap": LECTURE_CHUNK_OVERLAP}
+
+
+@router.get("/history/{record_id}/lecture-index")
+def lecture_index_status(record_id: str, user: dict = Depends(get_current_user)):
+    from app.core import lecture_index
+    record = get_analysis_record(init_firebase(), record_id)
+    if not record:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
+    return lecture_index.status(record_id, record)
+
+
+@router.post("/history/{record_id}/lecture-index")
+def lecture_index_build(record_id: str, body: LectureIndexRequest, user: dict = Depends(require_admin)):
+    """Embeds the lecture text in the background (charged to the caller); poll the GET for progress.
+    Running it again replaces the index (e.g. with another chunk size, or after a failure)."""
+    from app.core import lecture_index
+    from app.deps import get_session_id
+    db = init_firebase()
+    record = get_analysis_record(db, record_id)
+    if not record:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
+    try:
+        return lecture_index.start(record_id, record, int(body.chunk_size), user["email"], get_session_id(user))
+    except lecture_index.LectureIndexError as ex:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(ex))

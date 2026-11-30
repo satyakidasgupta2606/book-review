@@ -31,10 +31,12 @@ from typing import Any, Callable
 
 from langchain_community.vectorstores import FAISS
 
-from app.config import ReviewField
+from app.config import ReviewField, THINKING_LEVELS
 from app.core.embedder import _is_rate_limit_error
 from app.core.llm_response import extract_text
-from app.core.token_tracker import InsufficientBalanceError, invoke_tracked
+from app.core.token_tracker import (
+    InsufficientBalanceError, invoke_tracked, reasoning_summary, truncation_note, truncation_of,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -271,7 +273,8 @@ def build_lesson(question: str, file_name: str, vs: FAISS, chapter: str, book_me
                  llm: Any, session_id: str, minutes: int,
                  db=None, email: str | None = None, model_id: str | None = None,
                  max_tokens: int | None = None, include_exercises: bool = False,
-                 progress_cb: Callable[[int, int, str], None] | None = None) -> dict:
+                 progress_cb: Callable[[int, int, str], None] | None = None,
+                 thinking: str | None = "auto") -> dict:
     title = book_meta.get(ReviewField.TITLE) or file_name
     author = book_meta.get(ReviewField.AUTHOR) or "Unknown"
     date = book_meta.get(ReviewField.DATE) or "Unknown"
@@ -286,6 +289,7 @@ def build_lesson(question: str, file_name: str, vs: FAISS, chapter: str, book_me
     outline = "\n".join(f"{i + 1}. {_label(s)} (about {w} words)" for i, (s, w) in enumerate(zip(sections, words)))
 
     parts_out, prompts, passages, warnings, section_stats = [], [], [], [], []
+    reasoning: list[dict] = []   # reasoning summary per part (Reasoning button)
     n = len(sections)
     for i, (s, w) in enumerate(zip(sections, words)):
         label = _label(s)
@@ -325,8 +329,18 @@ def build_lesson(question: str, file_name: str, vs: FAISS, chapter: str, book_me
         for attempt in range(RATE_LIMIT_RETRIES + 1):
             try:
                 response = invoke_tracked(llm, prompt, session_id, label="ChapterLesson",
-                                          db=db, email=email, model_id=model_id, user_max_tokens=call_cap)
+                                          db=db, email=email, model_id=model_id, user_max_tokens=call_cap,
+                                          thinking=THINKING_LEVELS.get("lesson") if thinking == "auto" else thinking,
+                                          want_reasoning=True)
                 answer = extract_text(response.content).strip()
+                why = reasoning_summary(response)
+                if why:
+                    reasoning.append({"batch": i + 1, "books": [label], "text": why})
+                cut = truncation_note(truncation_of(response), what=f'Part {i + 1} ("{label}")')
+                if cut:
+                    warnings.append(cut)
+                    if answer:
+                        answer += "\n[This part was cut off at the output limit.]"
                 break
             except InsufficientBalanceError as ex:
                 warnings.append(f"Stopped after part {i} of {n}: {ex}")
@@ -362,6 +376,7 @@ def build_lesson(question: str, file_name: str, vs: FAISS, chapter: str, book_me
                      "retrieval_scores": [], "rerank_scores": []}],
         "warnings": warnings,
         "prompts": prompts,
+        "reasoning": reasoning,
         "passages": passages,
         "pulled_count": len(chunks),
         "lesson": {

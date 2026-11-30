@@ -1,48 +1,25 @@
-# Book Review backend (FastAPI) — Cloud Run requirements
-# torch is NOT listed here on purpose: the Dockerfile installs the CPU-only
-# build first, so sentence-transformers reuses it instead of pulling the
-# multi-GB CUDA build.
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-dotenv>=1.0
+pyjwt>=2.8
+requests>=2.31
+python-multipart>=0.0.9
 
-# Web API
-fastapi
-uvicorn[standard]==0.30.1
-python-multipart
-python-dotenv
-pydantic
-pyjwt
-requests
+# Ported business logic dependencies (same as the Streamlit app)
+langchain>=0.2
+langchain-community>=0.2
+langchain-google-genai>=1.0
+langchain-text-splitters>=0.2
+faiss-cpu>=1.8
+pypdf>=4.0
+python-docx>=1.1
+tiktoken>=0.7
+fpdf2>=2.7
+wordcloud>=1.9
+firebase-admin>=6.5
+razorpay>=1.4
+google-cloud-storage>=2.10
 
-# LangChain + model providers (providers are loaded dynamically per model,
-# so keep every provider you can select on the Add Model page)
-langchain
-langchain-classic
-langchain-core
-langchain-community
-langchain-text-splitters
-langchain-google-genai
-langchain_anthropic
-langchain-openai
-langchain-xai
-langchain-huggingface
-langchain-cohere
-langchain-ollama
-google-generativeai
-
-# Documents, vectors, export
-faiss-cpu
-pypdf
-python-docx
-fpdf2
-wordcloud
-tiktoken
-
-# Google / Firebase / payments
-firebase-admin
-google-cloud-storage
-razorpay
-
-# BGE reranker (optional feature) + RAM check
-sentence-transformers
-psutil
+# Teacher voice (Gemini TTS, Interactions API) and MP3 encoding without ffmpeg
 google-genai>=2.25.0
 lameenc>=1.7

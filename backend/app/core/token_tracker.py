@@ -44,7 +44,20 @@ from app.core.firebase_client import (
 from app.core.llm_response import extract_text
 
 logger = logging.getLogger(__name__)
-_EMPTY_TOTALS = {"input": 0, "output": 0, "total": 0, "calls": 0, "cost_usd": 0.0}
+# "reasoning" = thinking tokens. They are PART of "output" (billed as output), not extra.
+_EMPTY_TOTALS = {"input": 0, "output": 0, "reasoning": 0, "total": 0, "calls": 0, "cost_usd": 0.0}
+
+
+def reasoning_tokens(usage: dict | None) -> int:
+    """Thinking tokens from LangChain usage_metadata (Gemini thoughts, OpenAI/Anthropic
+    reasoning). 0 when the model doesn't think or the provider doesn't report it."""
+    details = (usage or {}).get("output_token_details") or {}
+    try:
+        return max(0, int(details.get("reasoning", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 _store: dict[str, dict] = {}
 _lock = threading.Lock()
 
@@ -84,6 +97,104 @@ def _invoke_with_retry(llm, prompt) -> Any:
     raise RuntimeError("unreachable")
 
 
+
+# ── Incomplete (cut-off) responses ──────────────────────────────────────────
+# Each provider reports "stopped because it hit the output limit" differently:
+#   Gemini            finish_reason = "MAX_TOKENS"
+#   OpenAI chat       finish_reason = "length"
+#   OpenAI Responses  status = "incomplete", incomplete_details.reason = "max_output_tokens"
+#   Anthropic         stop_reason = "max_tokens"
+#   Ollama            done_reason = "length"
+_LIMIT_REASONS = ("max_tokens", "max_output_tokens", "length")
+
+
+def hit_output_limit(response) -> bool:
+    meta = getattr(response, "response_metadata", None) or {}
+    reasons = [meta.get(k) for k in ("finish_reason", "stop_reason", "done_reason")]
+    details = meta.get("incomplete_details") or {}
+    if isinstance(details, dict):
+        reasons.append(details.get("reason"))
+    for r in reasons:
+        r = str(r or "").lower().rsplit(".", 1)[-1]      # "FinishReason.MAX_TOKENS" → "max_tokens"
+        if r in _LIMIT_REASONS:
+            return True
+    return False
+
+
+def truncation_of(response) -> dict | None:
+    """What invoke_tracked found about a cut-off response, or None when it finished normally.
+    {"cap", "limited_by": "credit"|"sidebar"|"admin"|"model", "during_thinking", "reasoning",
+     "retried_at": level name or None}"""
+    return (getattr(response, "response_metadata", None) or {}).get("truncation")
+
+
+def truncation_note(info: dict | None, what: str = "The answer") -> str:
+    """A plain message for the user explaining a cut-off and what to do; "" when not cut off."""
+    if not info:
+        return ""
+    cap = f"{info['cap']:,} tokens" if info.get("cap") else "the model's output limit"
+    fix = {
+        "credit": "Your remaining balance only covers this much output; top up to get full answers.",
+        "sidebar": "Raise Max Token in the side panel and ask again.",
+        "admin": "This is the model's Max Token in Masters; an admin can raise it.",
+    }.get(info.get("limited_by"), "Try a shorter question or a higher Max Token.")
+    if info.get("during_thinking"):
+        retried = f" (also after retrying at {info['retried_at']} thinking)" if info.get("retried_at") else ""
+        return (f"{what} wasn't written: the model used the whole output allowance ({cap}) "
+                f"on thinking{retried}. Choose a lower Thinking level, or: {fix}")
+    return f"{what} was cut off at the output limit ({cap}). {fix}"
+
+
+# ── Reasoning summaries ─────────────────────────────────────────────────────
+# Providers can return a readable summary of the model's thinking. Asking for it:
+#   OpenAI   reasoning={"summary": "auto"}  (call goes through the Responses API)
+#   Gemini   include_thoughts=True          ("thought summaries")
+#   Anthropic/Ollama: thinking text comes back whenever thinking is on; nothing extra to ask.
+def _summary_kwargs(model_id: str, thinking_kwargs: dict) -> dict:
+    """thinking_kwargs plus whatever asks this provider for a reasoning summary."""
+    from app.core.thinking import model_info
+    info = model_info(model_id)
+    if info["reasons"] is False:
+        return thinking_kwargs
+    kw = dict(thinking_kwargs)
+    if info["provider"] == "openai":
+        reasoning = {"summary": "auto"}
+        if "reasoning_effort" in kw:                      # one reasoning dict, not both forms
+            reasoning["effort"] = kw.pop("reasoning_effort")
+        kw["reasoning"] = {**kw.get("reasoning", {}), **reasoning}
+    elif info["provider"] == "google_genai":
+        kw["include_thoughts"] = True
+    return kw
+
+
+def reasoning_summary(response) -> str:
+    """The model's reasoning summary as plain text; "" when none came back.
+    Reads the provider-neutral content_blocks first, then the raw shapes as a fallback
+    (OpenAI {"type": "reasoning", "summary": [...]}, Gemini/Anthropic {"type": "thinking"})."""
+    parts: list[str] = []
+    try:
+        for b in getattr(response, "content_blocks", None) or []:
+            if isinstance(b, dict) and b.get("type") == "reasoning" and b.get("reasoning"):
+                parts.append(str(b["reasoning"]).strip())
+    except Exception:
+        parts = []
+    if not parts and isinstance(getattr(response, "content", None), list):
+        for b in response.content:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "reasoning":
+                for s in b.get("summary") or []:
+                    if isinstance(s, dict) and s.get("text"):
+                        parts.append(s["text"].strip())
+            elif b.get("type") == "thinking" and b.get("thinking"):
+                parts.append(str(b["thinking"]).strip())
+    if not parts:   # Ollama and some others put it here
+        rc = (getattr(response, "additional_kwargs", None) or {}).get("reasoning_content")
+        if rc:
+            parts.append(str(rc).strip())
+    return "\n\n".join(p for p in parts if p)
+
+
 def invoke_tracked(
     llm,
     prompt,
@@ -95,6 +206,10 @@ def invoke_tracked(
     user_max_tokens: int | None = None,
     use_google_search: bool = False,
     price_fn=None,
+    thinking: str | None = None,
+    thinking_model_id: str | None = None,
+    want_reasoning: bool = False,
+    _lowered: bool = False,
 ) -> Any:
     """
     db/email/model_id are optional — when all three are supplied, credit
@@ -122,6 +237,7 @@ def invoke_tracked(
     session = _get_session(session_id)
     enforce = db is not None and email is not None and model_id is not None
     pricing: dict = {}
+    cap_info = {"cap": None, "limited_by": "model"}   # which limit applies, for cut-off messages
 
     if enforce:
         pricing = get_model_pricing(db, model_id) or {}
@@ -154,12 +270,16 @@ def invoke_tracked(
         # payment from being blown through in one large response.
         output_price = float(pricing.get("output_price_usd", 0) or 0)
         output_limit = float(pricing.get("output_token_limit", 0) or 0)
+        limited_by = "sidebar" if effective_max_tokens < admin_max_tokens else "admin"
         if output_price > 0 and output_limit > 0:
             affordable_output_tokens = remaining_credit / (output_price / output_limit)
             max_out = int(min(effective_max_tokens, affordable_output_tokens))
+            if affordable_output_tokens < effective_max_tokens:
+                limited_by = "credit"
         else:
             max_out = effective_max_tokens
         max_out = max(max_out, 1)  # never bind a non-positive max_tokens
+        cap_info = {"cap": max_out, "limited_by": limited_by}
 
         # ChatGoogleGenerativeAI's underlying GenerateContentConfig rejects
         # "max_tokens" outright (Pydantic extra_forbidden) — its real field
@@ -195,14 +315,37 @@ def invoke_tracked(
         except Exception:
             pass  # not every LangChain chat model wrapper supports this identically — best effort
 
+    # Lower thinking for calls that don't need deep reasoning (config.THINKING_LEVELS) —
+    # thinking tokens are billed as output. If the provider rejects the setting, the call
+    # is repeated once without it rather than failing.
+    # Masters > Thinking Levels decides what this model allows (no entry → no setting).
+    from app.core.thinking import kwargs_for as _thinking_kwargs_for
+    thinking_kwargs = _thinking_kwargs_for(model_id or thinking_model_id or "", thinking)
+    if want_reasoning:   # also ask for a readable reasoning summary (Reasoning button)
+        thinking_kwargs = _summary_kwargs(model_id or thinking_model_id or "", thinking_kwargs)
     t0 = time.perf_counter()
-    response = _invoke_with_retry(llm, prompt)
+    if thinking_kwargs:
+        try:
+            response = _invoke_with_retry(llm.bind(**thinking_kwargs), prompt)
+        except InsufficientBalanceError:
+            raise
+        except Exception as ex:
+            err = str(ex).lower()
+            if not any(w in err for w in ("think", "reasoning", "effort", "budget", "summary", "thought",
+                                          *(k.lower() for k in thinking_kwargs))):
+                raise
+            logger.warning("Thinking setting %s rejected for %s (%s) — retrying without it",
+                           thinking_kwargs, model_id or thinking_model_id, str(ex)[:200])
+            response = _invoke_with_retry(llm, prompt)
+    else:
+        response = _invoke_with_retry(llm, prompt)
     elapsed = round(time.perf_counter() - t0, 2)
 
     usage = getattr(response, "usage_metadata", None) or {}
     inp = int(usage.get("input_tokens", 0))
     out = int(usage.get("output_tokens", 0))
     tot = int(usage.get("total_tokens", 0))
+    rsn = reasoning_tokens(usage)
 
     if tot == 0:
         prompt_str = prompt if isinstance(prompt, str) else str(prompt)
@@ -215,6 +358,7 @@ def invoke_tracked(
         inp = max(1, len(prompt_str) // 4)
         out = max(1, len(content_str) // 4)
         tot = inp + out
+        rsn = 0
         estimated = True
     else:
         estimated = False
@@ -229,8 +373,21 @@ def invoke_tracked(
     else:
         cost_usd = 0.0
 
+    # Cut off at the output limit? Record why, so callers can tell the user what to change.
+    truncation = None
+    if hit_output_limit(response):
+        visible = extract_text(response.content).strip()
+        truncation = {**cap_info, "during_thinking": not visible, "reasoning": rsn, "retried_at": None}
+        logger.warning("%s hit the output limit (%s, cap=%s, during_thinking=%s, model=%s)",
+                       label, cap_info["limited_by"], cap_info["cap"], not visible, model_id)
+        try:
+            response.response_metadata["truncation"] = truncation
+        except Exception:
+            pass
+
     entry = {
-        "label": label, "input": inp, "output": out, "total": tot,
+        "label": label, "input": inp, "output": out, "reasoning": rsn, "total": tot,
+        "truncated": bool(truncation),
         "elapsed_s": elapsed, "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S"),
         "estimated": estimated, "cost_usd": cost_usd,
     }
@@ -239,6 +396,7 @@ def invoke_tracked(
         t = session["totals"]
         t["input"] += inp
         t["output"] += out
+        t["reasoning"] = t.get("reasoning", 0) + rsn
         t["total"] += tot
         t["calls"] += 1
         t["cost_usd"] += cost_usd
@@ -250,7 +408,34 @@ def invoke_tracked(
         # dip slightly negative (usage is only known after the call), which
         # simply blocks the NEXT call until the user tops up.
         charge_wallet(db, email, cost_usd, kind="chat", label=label,
-                      input_tokens=inp, output_tokens=out, detail=model_id)
+                      input_tokens=inp, output_tokens=out, detail=model_id, reasoning_tokens=rsn)
+
+    # Ran out while still thinking (no answer at all): try once more at this model's lowest
+    # thinking level, so the allowance goes to the answer. Not when the limit is the user's
+    # balance (a retry would fail the same way) or when already at the lowest level.
+    if truncation and truncation["during_thinking"] and not _lowered and cap_info["limited_by"] != "credit":
+        from app.core.thinking import allowed as _allowed, fit as _fit
+        tm = model_id or thinking_model_id or ""
+        levels = _allowed(tm)
+        current = (_fit(tm, thinking) or {}).get("name") if thinking else None
+        if levels and current != levels[0]:
+            logger.info("%s: retrying at thinking level %s after running out while thinking", label, levels[0])
+            retry = invoke_tracked(llm, prompt, session_id, label=f"{label} (retry, {levels[0]} thinking)",
+                                   db=db, email=email, model_id=model_id, user_max_tokens=user_max_tokens,
+                                   use_google_search=use_google_search, price_fn=price_fn,
+                                   thinking=levels[0], thinking_model_id=thinking_model_id,
+                                   want_reasoning=want_reasoning, _lowered=True)
+            later = truncation_of(retry)
+            if later is not None:
+                later["retried_at"] = levels[0]
+            elif extract_text(retry.content).strip():
+                try:
+                    retry.response_metadata["retried_note"] = (
+                        f"The first attempt used the whole output allowance thinking, so it was "
+                        f"repeated at {levels[0]} thinking.")
+                except Exception:
+                    pass
+            return retry
 
     return response
 
@@ -258,11 +443,11 @@ def invoke_tracked(
 def log_usage(session_id: str, label: str, input_tokens: int, output_tokens: int = 0,
               elapsed_s: float = 0.0, estimated: bool = True, cost_usd: float = 0.0) -> None:
     """Adds one row to the sidebar's Token Usage log for a step that doesn't go through
-    invoke_tracked (the query embedding, a Cohere/BGE rerank). Usage logging only —
+    invoke_tracked (the query embedding, a Cohere rerank). Usage logging only —
     charging the wallet is done separately by the caller."""
     inp, out = max(0, int(input_tokens)), max(0, int(output_tokens))
     entry = {
-        "label": label, "input": inp, "output": out, "total": inp + out,
+        "label": label, "input": inp, "output": out, "reasoning": 0, "total": inp + out,
         "elapsed_s": round(elapsed_s, 2), "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S"),
         "estimated": estimated, "cost_usd": cost_usd,
     }

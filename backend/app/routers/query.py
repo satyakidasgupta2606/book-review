@@ -23,6 +23,18 @@ from app.models.schemas import JobStatusResponse, RagQueryRequest
 router = APIRouter(prefix="/query", tags=["query"])
 
 _BATCH_SIZE  = 3
+
+
+def _thinking_for(choice: str | None, task: str, keep_auto: bool = False) -> str | None:
+    """Sidebar "Thinking level" → the level for this call. "auto" = config.THINKING_LEVELS[task]
+    (passed through as "auto" when the callee resolves it itself), "default" = model default (None)."""
+    from app.config import THINKING_LEVELS
+    choice = (choice or "auto").strip()
+    if choice.lower() == "auto":
+        return "auto" if keep_auto else THINKING_LEVELS.get(task)
+    if choice.lower() == "default":
+        return None
+    return choice   # a level name from Masters > Thinking Levels (case kept)
 _BATCH_DELAY = 1.5  # seconds between batches — eases rate-limit pressure, same as before
 
 
@@ -54,6 +66,13 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Select at least one book.")
     if body.k is not None and not (4 <= body.k <= 200):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Chunks pulled must be between 4 and 200.")
+    if (body.thinking or "auto").lower() not in ("auto", "default"):
+        from app.core.thinking import allowed as _allowed_thinking, has_level as _has_level
+        ok = _allowed_thinking(body.model)
+        if not _has_level(body.model, body.thinking):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                f"Thinking level '{body.thinking}' isn't enabled for this model "
+                                f"(allowed: {', '.join(ok) or 'none'}). See Masters → Thinking Levels.")
     if body.history and len(body.history) > 20:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Too many earlier turns.")
     if body.max_passages is not None and not (4 <= body.max_passages <= 3 * 200):
@@ -125,6 +144,7 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
                 body.question, file_name, vs, body.chapter, book_meta, llm, session_id,
                 minutes=body.lesson_minutes, db=db, email=user["email"], model_id=body.model,
                 max_tokens=body.max_tokens, include_exercises=body.include_exercises,
+                thinking=_thinking_for(body.thinking, "lesson", keep_auto=True),
                 progress_cb=lambda done, total, title: update_progress(
                     job.id, mode="lesson", section=done, total=total, title=title))
             return {
@@ -180,6 +200,7 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
         merged_web_citations: list[dict] = []
         rerank_used = "none"
         merged_prompts: list[dict] = []
+        merged_reasoning: list[dict] = []   # reasoning summaries per batch
         merged_passages: list[dict] = []
         pulled_total = 0
         rerank_raws: list[str] = []
@@ -195,6 +216,7 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
                                             use_google_search=use_google_search,
                                             rerank_model=body.rerank_model, service_prices=service_prices,
                                             history=[t.model_dump() for t in (body.history or [])], search_question=search_question,
+                                            thinking=_thinking_for(body.thinking, "query"),
                                             max_passages=(None if body.max_passages is None else
                                                           max(1, math.ceil(body.max_passages * len(batch) / len(vs_items)))))
             except Exception as ex:
@@ -210,8 +232,12 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
             else:
                 if result["answer"]:
                     merged_answer_parts.append(result["answer"])
+                for note in result.get("notes", []):
+                    batch_errors.append(f"Batch {i + 1}: {note}" if len(batches) > 1 else note)
                 merged_sources.extend(result["sources"])
                 merged_prompts.append({"batch": i + 1, "books": list(batch.keys()), "prompt": result.get("prompt", "")})
+                if result.get("reasoning"):
+                    merged_reasoning.append({"batch": i + 1, "books": list(batch.keys()), "text": result["reasoning"]})
                 merged_passages.extend({**p_, "batch": i + 1} for p_ in result.get("passages", []))
                 pulled_total += result.get("pulled_count", 0)
                 if result.get("rerank_raw"):
@@ -240,6 +266,7 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
             "rerank_label": rank_label(service_prices, rerank_used),
             "rerank_note": " ".join(rerank_notes),
             "prompts": merged_prompts,
+            "reasoning": merged_reasoning,
             "passages": merged_passages,
             "pulled_count": pulled_total,
             "search_question": search_question,

@@ -17,7 +17,7 @@ from app.config import BOOKS_DIR, ReviewField
 from app.core.embedder import extract_text_from_pdf, _is_rate_limit_error
 from app.core.firebase_client import get_review_meta
 from app.core.llm_response import extract_text
-from app.core.token_tracker import InsufficientBalanceError, invoke_tracked
+from app.core.token_tracker import InsufficientBalanceError, invoke_tracked, truncation_note, truncation_of
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,9 @@ def query_single_pdf(pdf_path: str, question: str, llm, session_id: str,
         response = invoke_tracked(llm, prompt, session_id, label=f"DirectQuery:{file_name[:30]}",
                                   db=db, email=email, model_id=model_id)
         answer = extract_text(response.content).strip()
+        cut = truncation_note(truncation_of(response))
+        if cut:
+            answer = f"{answer}\n\n⚠️ {cut}" if answer else f"⚠️ {cut}"
     except InsufficientBalanceError as ex:
         return {"file_name": file_name, "title": title, "author": author, "date": date,
                 "answer": "", "skipped": False, "error": str(ex)}

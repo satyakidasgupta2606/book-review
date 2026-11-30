@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { effectiveMaxPassages } from "../constants/rerank";
 import { api, pollJob } from "../api/client";
+import { pollDelay } from "../constants/polling";
 import { useAuth } from "../context/AuthContext";
 import BookPicker from "../components/BookPicker";
 import AnswerBlocks from "../components/AnswerBlocks";
 
-export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, onSelectedCountChange, maxTokens, rerankModel, onQueryComplete }) {
+export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaster = {}, retrievalK, maxPassages, onSelectedCountChange, maxTokens, rerankModel, thinking = "auto", thinkingLevels = [], onQueryComplete }) {
   const { user } = useAuth();
   const isAdmin = user?.admin === "Y";
   const [books, setBooks] = useState([]);
@@ -17,7 +18,7 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
   // are sent back with each new question.
   const [messages, setMessages] = useState([]);
   const [remember, setRemember] = useState(true);
-  const [debugView, setDebugView] = useState(null);   // null | {id, type: "prompt" | "passages"}
+  const [debugView, setDebugView] = useState(null);   // null | {id, type: "prompt" | "passages" | "reasoning"}
   const endRef = useRef(null);
   useEffect(() => {
     if (!debugView) return;
@@ -31,6 +32,13 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
   const [wholeChapter, setWholeChapter] = useState(false);
   const [lessonMinutes, setLessonMinutes] = useState(30);
   const [includeExercises, setIncludeExercises] = useState(false);
+  // Thinking level for lesson parts only. "sidebar" = follow the side-panel setting.
+  const [lessonThinking, setLessonThinking] = useState("sidebar");
+  useEffect(() => {   // a level the selected model doesn't allow → back to the side panel's setting
+    if (!["sidebar", "auto", "default"].includes(lessonThinking) && !thinkingLevels.includes(lessonThinking))
+      setLessonThinking("sidebar");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [thinkingLevels.join(",")]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
   const [validationMsg, setValidationMsg] = useState("");
@@ -42,6 +50,63 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
   // and the one player currently open: {id, url}.
   const [teacherState, setTeacherState] = useState({});
   const [teacherPlayer, setTeacherPlayer] = useState(null);
+  // Classroom setup panel for one saved query: {id, mode, threshold, busy, error}
+  const [classSetup, setClassSetup] = useState(null);
+  const [chatModels, setChatModels] = useState([]);   // chat models from Masters, for the class's model picker
+  // 🧩 Embed lecture panel for one saved query: {id, size, status, busy, error}
+  const [lectureIdx, setLectureIdx] = useState(null);
+  const [lectureCfg, setLectureCfg] = useState({ default: 1000, min: 300, max: 3000, step: 100, overlap: 0.15 });
+  useEffect(() => { api.lectureIndexSettings().then(setLectureCfg).catch(() => {}); }, []);
+  // While an embedding runs, poll its progress; refresh the saved list when it finishes.
+  useEffect(() => {
+    if (!lectureIdx || lectureIdx.status?.state !== "running") return undefined;
+    const stop = new AbortController();
+    (async () => {
+      await pollDelay(2000, {}, stop.signal);   // pauses while the tab is hidden or idle
+      if (stop.signal.aborted) return;
+      try {
+        const st = await api.lectureIndexStatus(lectureIdx.id);
+        setLectureIdx((cur) => (cur && cur.id === lectureIdx.id ? { ...cur, status: st } : cur));
+        if (st.state !== "running") api.getAnalysisHistory(selected).then(setAnalysisHistory).catch(() => {});
+      } catch (ex) {
+        if (stop.signal.aborted) return;
+        setLectureIdx((cur) => (cur ? { ...cur, error: ex.message, status: { state: "failed" } } : cur));
+      }
+    })();
+    return () => stop.abort();
+  }, [lectureIdx]);
+
+  async function openLectureIndex(r) {
+    if (lectureIdx?.id === r.id) { setLectureIdx(null); return; }
+    setLectureIdx({ id: r.id, size: r.lecture_chunk_size || lectureCfg.default, chars: (r.answer || "").length,
+                    status: null, busy: false, error: "" });
+    try {
+      const st = await api.lectureIndexStatus(r.id);
+      setLectureIdx((cur) => (cur && cur.id === r.id ? { ...cur, status: st } : cur));
+    } catch { /* shown as "not embedded" */ }
+  }
+
+  async function buildLectureIndex() {
+    const cur = lectureIdx;
+    setLectureIdx({ ...cur, busy: true, error: "" });
+    try {
+      const st = await api.buildLectureIndex(cur.id, Number(cur.size));
+      setLectureIdx((c) => ({ ...c, busy: false, status: st }));
+    } catch (ex) {
+      setLectureIdx((c) => ({ ...c, busy: false, error: ex.message }));
+    }
+  }
+
+  function openClassSetup(r) {
+    if (classSetup?.id === r.id) { setClassSetup(null); return; }
+    setClassSetup({ id: r.id, mode: "count", threshold: 5, model_id: r.model_id || "", lecture_model: r.model_id || "",
+                    busy: false, error: "" });
+    if (!chatModels.length) {
+      api.getPricing()
+        .then((all) => setChatModels(all.filter((m) => (m.model_type || "model") === "model")))
+        .catch(() => {});
+    }
+  }
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
 
@@ -153,19 +218,25 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
     setQuestion("");
     try {
       const lesson = Boolean(chapter && wholeChapter);
+      // Lessons → reasoning model (or the only one chosen); questions → non-reasoning (or the only one).
+      const modelForCall = lesson ? (lessonModel || selectedModel) : selectedModel;
+      const levelsForCall = thinkingMaster[modelForCall] || [];
+      const wanted = lesson && lessonThinking !== "sidebar" ? lessonThinking : thinking;
       const started = await api.startRagQuery(
-        q, selected, selectedModel, retrievalK, maxTokens, chapter || null, lesson ? false : useGoogleSearch, rerankModel,
+        q, selected, modelForCall, retrievalK, maxTokens, chapter || null, lesson ? false : useGoogleSearch, rerankModel,
         selected.length > 1 ? effectiveMaxPassages(maxPassages, retrievalK, selected.length) : null,
         lesson ? null : history,
         lesson ? { whole_chapter: true, lesson_minutes: Number(lessonMinutes) || 30,
-                   include_exercises: includeExercises } : null
+                   include_exercises: includeExercises } : null,
+        // A level this model doesn't have (e.g. side-panel "High" on a non-reasoning model) → Auto.
+        ["auto", "default"].includes(wanted) || levelsForCall.includes(wanted) ? wanted : "auto",
       );
       const finished = await pollJob(started.id, (j) => {
         // lastProgress survives the switch to a terminal (error/done) status — otherwise the
         // "which batch was it on" context disappears right when an error most wants it.
         if (j.status === "running" && j.progress) patchMessage(id, { progress: j.progress, lastProgress: j.progress });
       });
-      patchMessage(id, { status: finished.status, result: finished.result, error: finished.error });
+      patchMessage(id, { status: finished.status, result: finished.result, error: finished.error, model: modelForCall });
     } catch (ex) {
       patchMessage(id, { status: "error", error: ex.message });
     } finally {
@@ -186,7 +257,7 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
 
   async function downloadPdf(m) {
     if (!m?.result?.answer) return;
-    const blob = await api.exportPdf(m.question, m.result.answer, "book_review_analysis.pdf", selectedModel);
+    const blob = await api.exportPdf(m.question, m.result.answer, "book_review_analysis.pdf", m.model || selectedModel);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -204,7 +275,11 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
       // ONLY the first one, matching Book Add/other multi-book behavior
       // elsewhere in this app rather than trying to save against every
       // selected book.
-      const result = await api.saveAnalysis(m.question, m.result.answer, m.books, selectedModel);
+      // The prompts (book passages + instructions) are saved too, so a classroom
+      // started from this saved query can answer students from the same material.
+      const prompts = (m.result.prompts || []).map((p) => p.prompt).filter(Boolean);
+      const result = await api.saveAnalysis(m.question, m.result.answer, m.books, m.model || selectedModel, prompts,
+                                              m.chapter || null);
       setSaveMsg(`Saved to Book Review/${result.book_title}/${result.model_name}/`);
       const records = await api.getAnalysisHistory(selected);
       setAnalysisHistory(records);
@@ -234,6 +309,23 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
       setAnalysisHistory((prev) => prev.filter((r) => r.id !== record.id));
     } catch (ex) {
       setSaveMsg(`⚠️ ${ex.message}`);
+    }
+  }
+
+  async function startClassroom() {
+    const cfg = classSetup;
+    // Open the tab now (inside the click) so pop-up blockers allow it; fill it in after.
+    const win = window.open("", "_blank");
+    setClassSetup({ ...cfg, busy: true, error: "" });
+    try {
+      const r = await api.startClass(cfg.id, cfg.mode, Number(cfg.threshold) || 5, cfg.model_id || null,
+                                     rerankModel || null);
+      const url = `/teach/${r.code}`;
+      if (win) win.location.href = url; else window.location.href = url;
+      setClassSetup(null);
+    } catch (ex) {
+      win?.close();
+      setClassSetup({ ...cfg, busy: false, error: ex.message });
     }
   }
 
@@ -412,7 +504,9 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
                           {r.book_title} · {r.model_name} · {r.created_at?.slice(0, 19).replace("T", " ")} UTC
                         </div>
                       </div>
-                      {r.answer && (
+                      {/* Free browser read-aloud — only until a teacher-voice recording exists;
+                          after that 🎙️ Play does the same job, better. */}
+                      {r.answer && !r.audio_path && (
                         <button
                           className="btn btn-secondary"
                           style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 10 }}
@@ -433,6 +527,28 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
                             : "Record this answer in a teacher's voice (Gemini TTS) — made once, charged once"}
                         >
                           {teacherPlayer?.id === r.id ? "✖ Close" : r.audio_path ? "🎙️ Play" : "🎙️ Teacher"}
+                        </button>
+                      )}
+                      {r.audio_path && (
+                        <button
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 6 }}
+                          onClick={() => openClassSetup(r)}
+                          title="Start a live class: students join from a link, hear this lecture with you and ask questions"
+                        >
+                          🏫 Class
+                        </button>
+                      )}
+                      {isAdmin && r.answer && (
+                        <button
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 6 }}
+                          onClick={() => openLectureIndex(r)}
+                          title={r.lecture_index_path
+                            ? `Lecture embedded in ${r.lecture_chunks} pieces of ${r.lecture_chunk_size} characters — click to re-embed`
+                            : "Embed the lecture so a class can find the part a question is about, wherever it was in the recording"}
+                        >
+                          {r.lecture_index_path ? "🧩 Lecture ✓" : "🧩 Embed lecture"}
                         </button>
                       )}
                       <button
@@ -457,6 +573,118 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
                       <div style={{ fontSize: "0.74rem", marginTop: -4, paddingBottom: 8,
                                     color: teacherState[r.id].status === "error" ? "#F87171" : "#7A8FA6" }}>
                         {teacherState[r.id].text}
+                      </div>
+                    )}
+                    {lectureIdx?.id === r.id && (() => {
+                      const st = lectureIdx.status || {};
+                      const running = st.state === "running";
+                      const pieces = Math.max(1, Math.ceil(lectureIdx.chars / (lectureIdx.size * (1 - lectureCfg.overlap))));
+                      return (
+                        <div style={{ background: "#0B1622", border: "1px solid #1E3448", borderRadius: 8,
+                                      padding: "10px 14px", marginBottom: 10, fontSize: "0.82rem" }}>
+                          <div style={{ fontWeight: 700, color: "#C8B89A", marginBottom: 6 }}>
+                            🧩 Embed this lecture for classes
+                          </div>
+                          <div style={{ color: "#7A8FA6", marginBottom: 8 }}>
+                            Lets a class find the part of the lecture a student's question is about, wherever it was in
+                            the recording, not only around the moment they asked. Book passages are searched in the
+                            book's existing index. Charged once to your balance (embedding price in Masters).
+                          </div>
+                          <label style={{ display: "flex", alignItems: "center", gap: 10, fontWeight: 400 }}>
+                            Chunk size
+                            <input type="range" min={lectureCfg.min} max={lectureCfg.max} step={lectureCfg.step}
+                              value={lectureIdx.size} disabled={running || lectureIdx.busy}
+                              onChange={(e) => setLectureIdx({ ...lectureIdx, size: Number(e.target.value) })}
+                              style={{ flex: 1, maxWidth: 320 }}
+                              aria-label="Lecture chunk size in characters" />
+                            <b style={{ minWidth: 120 }}>{lectureIdx.size.toLocaleString()} characters</b>
+                          </label>
+                          <div style={{ color: "#7A8FA6", margin: "4px 0 8px" }}>
+                            ≈ {Math.round(lectureIdx.size / 850 * 60)} s of speech per piece · ≈ {pieces} pieces for this
+                            lecture ({lectureIdx.chars.toLocaleString()} characters) · default {lectureCfg.default.toLocaleString()}.
+                            Smaller pieces match one idea precisely; larger ones keep a whole derivation step together.
+                          </div>
+                          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                            <button className="btn" style={{ padding: "4px 14px", fontSize: "0.8rem" }}
+                              onClick={buildLectureIndex} disabled={running || lectureIdx.busy}>
+                              {running ? "Embedding…" : lectureIdx.busy ? "Starting…"
+                                : st.state === "failed" ? "Retry" : r.lecture_index_path ? "Re-embed" : "Embed lecture"}
+                            </button>
+                            <button className="btn btn-secondary" style={{ padding: "4px 14px", fontSize: "0.8rem" }}
+                              onClick={() => setLectureIdx(null)}>Close</button>
+                            <span style={{ color: st.state === "failed" ? "#F87171" : "#7A8FA6" }}>
+                              {running ? `Embedding ${st.done || 0} of ${st.total || "…"} pieces…`
+                                : st.state === "ready" ? `✓ Embedded: ${st.chunks} pieces of ${st.chunk_size} characters`
+                                  + (st.indexed_at ? ` (${st.indexed_at.slice(0, 16).replace("T", " ")} UTC)` : "")
+                                  + (st.error ? ` · the last re-embed failed: ${st.error}` : "")
+                                : st.state === "failed" ? `⚠️ Embedding failed: ${st.error || "unknown error"}. Click Retry.`
+                                : "Not embedded yet: classes use the lecture around each question's time only."}
+                            </span>
+                          </div>
+                          {lectureIdx.error && <div style={{ color: "#F87171", marginTop: 6 }}>⚠️ {lectureIdx.error}</div>}
+                        </div>
+                      );
+                    })()}
+                    {classSetup?.id === r.id && (
+                      <div style={{ background: "#0B1622", border: "1px solid #1E3448", borderRadius: 8,
+                                    padding: "10px 14px", marginBottom: 10, fontSize: "0.82rem" }}>
+                        <div style={{ fontWeight: 700, color: "#C8B89A", marginBottom: 6 }}>
+                          Start a live class — when should the AI answer students' questions?
+                        </div>
+                        {[["end", "At the end of the lecture"],
+                          ["count", "When this many questions are waiting:"],
+                          ["manual", "Only when I click “Answer questions now”"]].map(([value, label]) => (
+                          <label key={value} style={{ display: "flex", alignItems: "center", gap: 8, margin: "4px 0",
+                                                      fontWeight: 400, cursor: "pointer" }}>
+                            <input type="radio" name={`mode-${r.id}`} checked={classSetup.mode === value}
+                              onChange={() => setClassSetup({ ...classSetup, mode: value })} style={{ width: "auto" }} />
+                            {label}
+                            {value === "count" && (
+                              <input type="number" min="1" max="50" value={classSetup.threshold}
+                                onChange={(e) => setClassSetup({ ...classSetup, threshold: e.target.value })}
+                                style={{ width: 70, padding: "2px 6px" }} disabled={classSetup.mode !== "count"} />
+                            )}
+                          </label>
+                        ))}
+                        <label style={{ display: "flex", alignItems: "center", gap: 8, margin: "8px 0 4px",
+                                        fontWeight: 400 }}>
+                          Model that answers questions:
+                          <select value={classSetup.model_id}
+                            onChange={(e) => setClassSetup({ ...classSetup, model_id: e.target.value })}
+                            style={{ width: "auto", padding: "2px 8px" }}>
+                            {classSetup.lecture_model && !chatModels.some((m) => m.model_id === classSetup.lecture_model) && (
+                              <option value={classSetup.lecture_model}>{classSetup.lecture_model} (lecture's model)</option>
+                            )}
+                            {chatModels.map((m) => (
+                              <option key={m.model_id} value={m.model_id}>
+                                {m.display_name || m.model_id}
+                                {m.model_id === classSetup.lecture_model ? " (lecture's model)" : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <div style={{ color: "#7A8FA6", margin: "6px 0 2px" }}>
+                          Finding material for answers: the book's index{r.chapter ? ` (chapter “${r.chapter}”)` : ""}
+                          {r.lecture_index_path ? " + the embedded lecture" : " + the lecture around each question's time"}
+                          {rerankModel && rerankModel !== "none" ? `, ranked by the side panel's “Rank passages with” model.` : ", no ranking (side panel: Rank passages with = none)."}
+                          {!r.lecture_index_path && (
+                            <> <a href="#" onClick={(e) => { e.preventDefault(); openLectureIndex(r); }}>🧩 Embed the lecture</a> so
+                              questions about earlier parts find them.</>
+                          )}
+                        </div>
+                        <div style={{ color: "#7A8FA6", margin: "6px 0 8px" }}>
+                          You can also click “Answer questions now” at any time. The lecture pauses for everyone
+                          while the AI answers (charged to your balance), and you resume it.
+                        </div>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <button className="btn" style={{ padding: "4px 14px", fontSize: "0.8rem" }}
+                            onClick={startClassroom} disabled={classSetup.busy}>
+                            {classSetup.busy ? "Starting…" : "Start class"}
+                          </button>
+                          <button className="btn btn-secondary" style={{ padding: "4px 14px", fontSize: "0.8rem" }}
+                            onClick={() => setClassSetup(null)}>Cancel</button>
+                        </div>
+                        {classSetup.error && <div style={{ color: "#F87171", marginTop: 6 }}>⚠️ {classSetup.error}</div>}
                       </div>
                     )}
                     {teacherPlayer?.id === r.id && (
@@ -510,6 +738,24 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
                        onChange={(e) => setIncludeExercises(e.target.checked)} />
                 <label htmlFor="include-exercises" style={{ margin: 0 }}>Include exercises / self-examination</label>
               </div>
+              {(() => {
+                const hasLevels = thinkingLevels.length > 0;
+                return (
+                  <label style={{ margin: 0, display: "flex", alignItems: "center", gap: 6 }}
+                         title={hasLevels
+                           ? "Thinking level for every lesson part. Thinking tokens are billed as output, so a lower level is cheaper and faster; raise it for chapters with long derivations."
+                           : "No thinking levels set up for this model (Masters → Thinking Levels)."}>
+                    Thinking
+                    <select value={hasLevels ? lessonThinking : "sidebar"} onChange={(e) => setLessonThinking(e.target.value)}
+                            disabled={!hasLevels} style={{ width: "auto" }}>
+                      <option value="sidebar">Same as side panel</option>
+                      <option value="auto">Auto (app setting for lessons)</option>
+                      <option value="default">Model default</option>
+                      {thinkingLevels.map((l) => <option key={l} value={l}>{l}</option>)}
+                    </select>
+                  </label>
+                );
+              })()}
             </div>
           )}
           {wholeChapter && (
@@ -595,7 +841,7 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
                     )}
                     {m.result.warnings?.length > 0 && (
                       <div className="embed-status-warn">
-                        ⚠️ Some batches did not complete:
+                        ⚠️ Please note:
                         <br />
                         {m.result.warnings.map((w, i) => <div key={i}>• {w}</div>)}
                       </div>
@@ -646,6 +892,11 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
                         onClick={() => setDebugView({ id: m.id, type: "prompt" })}>Prompt</button>
                       <button className="btn btn-secondary" style={{ padding: "4px 12px", fontSize: "0.78rem" }}
                         onClick={() => setDebugView({ id: m.id, type: "passages" })}>Passage</button>
+                      {m.result.reasoning?.length > 0 && (
+                        <button className="btn btn-secondary" style={{ padding: "4px 12px", fontSize: "0.78rem" }}
+                          title="A summary of how the model reasoned (written by the model; not its full internal thinking)"
+                          onClick={() => setDebugView({ id: m.id, type: "reasoning" })}>🧠 Reasoning</button>
+                      )}
                       {m.chapter && (
                         <button className="btn btn-secondary" style={{ padding: "4px 12px", fontSize: "0.78rem" }}
                           onClick={() => handleListen(m.id, m.result.answer)}>
@@ -740,10 +991,31 @@ export default function QueryRagPage({ selectedModel, retrievalK, maxPassages, o
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
                 <p className="section-title" style={{ margin: 0 }}>
-                  {debugView.type === "prompt" ? "Prompt sent to the AI" : "Passages"}
+                  {debugView.type === "prompt" ? "Prompt sent to the AI"
+                    : debugView.type === "reasoning" ? "Reasoning summary" : "Passages"}
                 </p>
                 <button className="btn btn-secondary" onClick={() => setDebugView(null)}>✕ Close</button>
               </div>
+              {debugView.type === "reasoning" && (
+                <div>
+                  <div style={{ fontSize: "0.78rem", color: "#7A8FA6", marginBottom: 10 }}>
+                    The model's own summary of how it worked out the answer. It is a summary, not the full
+                    internal reasoning, and like the answer it can be wrong.
+                  </div>
+                  {(r.reasoning || []).map((x) => (
+                    <div key={x.batch} style={{ marginBottom: 14 }}>
+                      {r.reasoning.length > 1 || r.lesson ? (
+                        <div style={{ fontSize: "0.78rem", color: "#7A8FA6", marginBottom: 4 }}>
+                          {r.lesson ? "Part" : "Batch"} {x.batch}: {x.books.join(", ")}
+                        </div>
+                      ) : null}
+                      <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "0.85rem", lineHeight: 1.5 }}>
+                        {x.text}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               {debugView.type === "prompt" && (
                 <div>
                   {r.search_question && (

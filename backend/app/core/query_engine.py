@@ -16,14 +16,16 @@ from typing import Any
 
 from langchain_community.vectorstores import FAISS
 
-from app.config import HISTORY_MAX_TURNS, HISTORY_TURNS_IN_FULL, RERANK_PASSAGE_CHARS, RETRIEVAL_K, RETRIEVAL_SCORE_LOG_PATH, RETRIEVAL_SCORE_THRESHOLD, ReviewField
+from app.config import HISTORY_MAX_TURNS, HISTORY_TURNS_IN_FULL, RERANK_PASSAGE_CHARS, RETRIEVAL_K, RETRIEVAL_SCORE_LOG_PATH, RETRIEVAL_SCORE_THRESHOLD, ReviewField, THINKING_LEVELS
 from app.core.embedder import embed_query_paced, _is_rate_limit_error
 from app.core.answer_formatting import QUOTE_RE, SECTION_RE, TITLE_RE, strip_markdown_syntax
 from app.core.firebase_client import charge_wallet, save_grounding_citations
 from app.core.llm_response import extract_text
 from app.core.billing import rank_key_for, rank_label
 from app.core.reranker import RERANK_OFF, rerank
-from app.core.token_tracker import InsufficientBalanceError, invoke_tracked, log_usage
+from app.core.token_tracker import (
+    InsufficientBalanceError, invoke_tracked, log_usage, reasoning_summary, truncation_note, truncation_of,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +121,8 @@ def rewrite_search_query(llm, question: str, history: list[dict] | None, session
              for i, t in enumerate(turns, 1)]
     try:
         resp = invoke_tracked(llm, _REWRITE_PROMPT.format(turns="\n".join(lines), question=question),
-                              session_id, label="Search query rewrite", db=db, email=email, model_id=model_id)
+                              session_id, label="Search query rewrite", db=db, email=email, model_id=model_id,
+                              thinking=THINKING_LEVELS.get("rewrite"))
         out = " ".join(extract_text(resp.content).split()).strip(' "\'')
         return out[:400] or question
     except Exception:
@@ -300,8 +303,10 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
           chapter: str | None = None, use_google_search: bool = False,
           rerank_model: str | None = None, service_prices: dict | None = None,
           max_passages: int | None = None, history: list[dict] | None = None,
-          search_question: str | None = None) -> dict:
+          search_question: str | None = None, thinking: str | None = None) -> dict:
     """
+    thinking (optional) — Gemini thinking level for the answer call (None = model default).
+
     rerank_model (optional) — the Masters Rank model id picked in "Rank passages with". None or
     "none" (default): today's exact behaviour. Otherwise FAISS pulls a larger
     pool of k chunks per book (the "Chunks pulled per Query" slider) is
@@ -421,7 +426,7 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
         if rerank_on:
             outcome = rerank(search_question or question, [d.page_content for d in all_docs], rerank_model, session_id,
                              prices=service_prices)
-            if rank_key_for(outcome.used) in ("cohere", "bge"):      # Gemini's own call is already in the log
+            if rank_key_for(outcome.used) == "cohere":      # Gemini's own call is already in the log
                 log_usage(session_id, f"Rerank ({rank_label(service_prices, outcome.used)})", outcome.tokens_in, 0,
                           outcome.elapsed_s, estimated=True, cost_usd=outcome.cost_usd)
             if outcome.cost_usd > 0 and db is not None and email:
@@ -489,8 +494,12 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
     try:
         response = invoke_tracked(llm, prompt, session_id, label="ReviewQuery",
                                   db=db, email=email, model_id=model_id, user_max_tokens=max_tokens,
-                                  use_google_search=grounding_will_apply)
+                                  use_google_search=grounding_will_apply, thinking=thinking,
+                                  want_reasoning=True)
         answer = extract_text(response.content).strip()
+        cut_note = truncation_note(truncation_of(response))
+        reasoning_text = reasoning_summary(response)
+        retried_note = (getattr(response, "response_metadata", None) or {}).get("retried_note", "")
         web_citations = _extract_web_citations(response) if grounding_will_apply else []
         if web_citations:
             # Best-effort — grounding worked and the answer is already
@@ -527,7 +536,11 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
                     "error": f"Request timed out. Please try again. [raw: {raw_detail}]"}
         return {"answer": "", "sources": [], "error": f"AI error: {ex}"}
 
+    if not answer and cut_note:
+        return {"answer": "", "sources": [], "error": cut_note}
     return {"answer": answer, "sources": list(used_sources.values()), "error": "",
+            "notes": [n for n in (cut_note, retried_note) if n],
+            "reasoning": reasoning_text,
             "external_sources_used": grounding_will_apply, "web_citations": web_citations,
             "rerank_used": rerank_used, "rerank_note": rerank_note,
             "search_question": search_question or question, "prompt": prompt, "passages": sent_passages, "pulled_count": pulled_count,

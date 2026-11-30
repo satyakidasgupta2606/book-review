@@ -40,7 +40,7 @@ if _pre_existing_google_key:
 else:
     _startup_logger.info("GOOGLE_API_KEY loaded from backend/.env, ends in: %s", _masked)
 
-from app.routers import auth, books, categories, export, jobs, payments, query, tokens, wordcloud  # noqa: E402
+from app.routers import auth, books, categories, classroom, export, jobs, payments, query, thinking, tokens, wordcloud  # noqa: E402
 
 app = FastAPI(title="Book Review Analysis API", version="1.0.0")
 
@@ -71,6 +71,8 @@ app.include_router(export.router)
 app.include_router(wordcloud.router)
 app.include_router(tokens.router)
 app.include_router(payments.router)
+app.include_router(classroom.router)
+app.include_router(thinking.router)
 
 
 @app.get("/health")

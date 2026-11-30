@@ -133,7 +133,7 @@ class RagQueryRequest(BaseModel):
     max_passages: int | None = None  # "Max passages sent to the AI" slider (total across books,
                               # k..3x200; None = no cap).
     rerank_model: str | None = None  # "Rank passages with" dropdown:
-                              # none | gemini | cohere | bge.
+                              # none | gemini | cohere.
                               # None/omitted = similarity order only.
     whole_chapter: bool = False      # "Whole chapter lesson": teach every section of
                               # the selected chapter in book order, one AI call per
@@ -142,6 +142,9 @@ class RagQueryRequest(BaseModel):
     lesson_minutes: int = 30         # target lecture length at ~140 spoken words/min (5-120)
     include_exercises: bool = False  # whole_chapter only: also teach Exercises /
                               # Self-Examination sections (left out by default)
+    thinking: str = "auto"    # Sidebar "Thinking level" for the answer / lesson parts:
+                              # "auto" = config.THINKING_LEVELS per task, "default" = model's own,
+                              # or "minimal" | "low" | "medium" | "high" (Gemini only)
     use_google_search: bool = False  # Part 4 — external sourcing via
                               # Gemini's native Google Search grounding.
                               # Only takes effect when chapter is also set
@@ -194,6 +197,9 @@ class ModelPricingRequest(BaseModel):
     billing: str = "token"  # Rank entries only: "token" (e.g. Gemini grading) or "search" (e.g. Cohere
                             # Rerank, priced per search: the Input price is the cost of
                             # `input_token_limit` searches). Always "token" for the other types.
+    reasoning: bool | None = None  # LLM models only: does it think before answering? Set on Add/Update Model.
+                                   # None (old entries) = not set → LangChain's model profile decides.
+                                   # False → no thinking setting, no reasoning summary, Thinking dropdowns off.
     pricing_schedule: list[PricingScheduleEntry]
     # One or more dated pricing entries — replaces the old single flat
     # input_price_usd/input_token_limit/output_price_usd/output_token_limit

@@ -21,6 +21,7 @@ function emptyPricingRow() {
 export default function AddModelPage({ onModelsChanged }) {
   const [modelType, setModelType] = useState("model");
   const [billing, setBilling] = useState("token");   // Rank only: "token" | "search"
+  const [reasoning, setReasoning] = useState("");     // Model only: "yes" | "no"
   const [modelId, setModelId] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [pricingSchedule, setPricingSchedule] = useState([emptyPricingRow()]);
@@ -31,6 +32,7 @@ export default function AddModelPage({ onModelsChanged }) {
   function resetForm() {
     setModelType("model");
     setBilling("token");
+    setReasoning("");
     setModelId("");
     setDisplayName("");
     setPricingSchedule([emptyPricingRow()]);
@@ -52,8 +54,9 @@ export default function AddModelPage({ onModelsChanged }) {
     setSavedMsg("");
 
     if (!modelId.trim()) return setError("Model Id is required.");
-    if (modelType === "rank" && !/^(cohere|bge|google_genai):/i.test(modelId.trim())) {
-      return setError("A Rank entry's Model Id must start with cohere:, bge: or google_genai:.");
+    if (modelType === "model" && !reasoning) return setError("Choose Reasoning Model: Yes or No.");
+    if (modelType === "rank" && !/^(cohere|google_genai):/i.test(modelId.trim())) {
+      return setError("A Rank entry's Model Id must start with cohere: or google_genai:.");
     }
     if (modelType === "tts" && !/^google_genai:/i.test(modelId.trim())) {
       return setError("A Voice (TTS) entry's Model Id must start with google_genai:.");
@@ -72,7 +75,7 @@ export default function AddModelPage({ onModelsChanged }) {
       // Per-search billing has no output side: only a price and the number of searches it covers.
       const outPrice = perSearch ? 0 : parseFloat(r.output_price_usd);
       const outLimit = perSearch ? 1 : parseInt(r.output_token_limit, 10);
-      // Embed has no output side and a free Rank entry (e.g. local BGE) costs nothing, so 0 is allowed there.
+      // Embed has no output side and a free Rank entry costs nothing, so 0 is allowed there.
       const strict = modelType === "model";
       if (strict ? !(inPrice > 0) : !(inPrice >= 0)) return setError(`Pricing row ${i + 1}: Input Token Price must be ${strict ? "greater than 0" : "0 or more"}.`);
       if (!(inLimit > 0)) return setError(`Pricing row ${i + 1}: Input Token Limit must be greater than 0.`);
@@ -98,7 +101,8 @@ export default function AddModelPage({ onModelsChanged }) {
     try {
       await api.upsertPricing(
         modelId.trim(), parsedPricing, displayName.trim(), modelType,
-        modelType === "rank" ? billing : "token"
+        modelType === "rank" ? billing : "token",
+        modelType === "model" ? reasoning === "yes" : null
       );
       setSavedMsg(`Added "${displayName.trim()}".`);
       resetForm();
@@ -132,6 +136,21 @@ export default function AddModelPage({ onModelsChanged }) {
           <option value="rank">Rank</option>
           <option value="tts">Voice (TTS)</option>
         </select>
+        {modelType === "model" && (
+          <div style={{ marginTop: 10 }}>
+        <label>Reasoning Model</label>
+        <select value={reasoning} onChange={(e) => setReasoning(e.target.value)} disabled={saving}>
+          <option value="">— choose —</option>
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+        </select>
+        <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
+          Yes if the model thinks before answering (e.g. Gemini 3.x, OpenAI gpt-5 / o-series, Claude with
+          thinking). Yes enables the Thinking dropdowns and the 🧠 Reasoning button for this model; No sends
+          no thinking setting.
+        </div>
+          </div>
+        )}
         {modelType === "tts" && (
           <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
             The voice used by 🎙️ Teacher on saved queries. Model Id must start with <b>google_genai:</b>
@@ -148,8 +167,8 @@ export default function AddModelPage({ onModelsChanged }) {
           <>
             <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
               A reranker: listed in “Rank passages with” in the sidebar settings. Not a chat model.
-            Model Id must start with <b>cohere:</b> (e.g. cohere:rerank-v3.5), <b>bge:</b> (a local model,
-            e.g. bge:BAAI/bge-reranker-base) or <b>google_genai:</b> (Gemini grades the passages).
+            Model Id must start with <b>cohere:</b> (e.g. cohere:rerank-v3.5) or <b>google_genai:</b>
+            (Gemini grades the passages).
             </div>
             <div style={{ height: 10 }} />
             <label>Billing</label>

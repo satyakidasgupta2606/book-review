@@ -7,7 +7,6 @@ export const RERANK_NONE = {
 export function rankHelp(modelId) {
   const id = (modelId || "").toLowerCase();
   if (id.startsWith("cohere:")) return "Cohere's hosted reranker. Accurate and fast; needs a Cohere key on the server.";
-  if (id.startsWith("bge:")) return "Runs locally on the server. Free per query, but slower and needs extra setup.";
   return "An AI model re-scores the passages. Small extra model call per query.";
 }
 

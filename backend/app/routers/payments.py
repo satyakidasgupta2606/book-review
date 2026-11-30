@@ -66,12 +66,12 @@ def upsert_pricing(body: ModelPricingRequest, user: dict = Depends(require_admin
                             "A Voice (TTS) entry's Model Id must start with google_genai: "
                             "(e.g. google_genai:gemini-3.8-flash-lite-tts).")
     # A chat model must have real prices on both sides; an Embed entry has no output
-    # side and a free Rank entry (e.g. a local BGE) has no price at all — those may be 0.
+    # side and a free Rank entry has no price at all — those may be 0.
     strict = body.model_type == "model"
     if body.model_type == "rank":
         if rank_key_for(body.model_id) is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                                "A Rank entry's Model Id must start with cohere:, bge: or google_genai:.")
+                                "A Rank entry's Model Id must start with cohere: or google_genai:.")
         if body.billing not in ("token", "search"):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Billing must be per token or per search.")
     elif body.billing != "token":
@@ -130,9 +130,12 @@ def upsert_pricing(body: ModelPricingRequest, user: dict = Depends(require_admin
         pricing_schedule=[e.model_dump() for e in body.pricing_schedule],
         gst_pct=body.gst_pct, profit_pct=body.profit_pct, max_tokens=body.max_tokens,
         display_name=body.display_name.strip(), model_type=body.model_type, billing=body.billing,
+        reasoning=body.reasoning if body.model_type == "model" else None,
     )
     if not ok:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not save pricing.")
+    from app.core import thinking as _thinking
+    _thinking.clear_cache()   # the Reasoning Model flag feeds the thinking settings
 
     # Re-fetch rather than construct from body — get_model_pricing() resolves
     # the currently-effective schedule entry into the flat input_price_usd/

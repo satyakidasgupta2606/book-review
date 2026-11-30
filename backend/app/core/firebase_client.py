@@ -21,8 +21,11 @@ from langchain.chat_models import init_chat_model
 
 from app.config import (
     BASE_DIR,
+    COLLECTION_CLASSROOM_ANSWERS,
+    COLLECTION_CLASSROOM_SESSIONS,
     COLLECTION_GROUNDING_CITATIONS,
     COLLECTION_MODEL_PRICING,
+    COLLECTION_THINKING_LEVELS,
     COLLECTION_QUERY_ANALYSES,
     COLLECTION_CATEGORIES,
     COLLECTION_REVIEWS,
@@ -548,7 +551,7 @@ def get_model_pricing(db, model_id: str) -> dict | None:
 def set_model_pricing(db, model_id: str, pricing_schedule: list[dict],
                       gst_pct: float, profit_pct: float, max_tokens: int,
                       display_name: str = "", model_type: str = "model",
-                      billing: str = "token") -> bool:
+                      billing: str = "token", reasoning: bool | None = None) -> bool:
     if db is None:
         return False
     try:
@@ -561,6 +564,7 @@ def set_model_pricing(db, model_id: str, pricing_schedule: list[dict],
             "gst_pct": gst_pct,
             "profit_pct": profit_pct,
             "max_tokens": max_tokens,
+            "reasoning": reasoning if model_type == "model" else None,
         })
         return True
     except Exception:
@@ -798,7 +802,8 @@ def credit_wallet(db, email: str, amount_usd: float) -> None:
 
 
 def charge_wallet(db, email: str, cost_usd: float, kind: str, label: str,
-                  input_tokens: float = 0, output_tokens: float = 0, detail: str = "") -> float | None:
+                  input_tokens: float = 0, output_tokens: float = 0, detail: str = "",
+                  reasoning_tokens: float = 0) -> float | None:
     """Deducts cost_usd and appends a ledger row. kind: chat | embedding | rerank.
     Returns the new balance, or None on failure (never raises — a bookkeeping
     failure must not fail an answer that was already produced)."""
@@ -811,6 +816,7 @@ def charge_wallet(db, email: str, cost_usd: float, kind: str, label: str,
         db.collection(COLLECTION_USERS).document(email).collection("wallet_usage").document().set({
             "kind": kind, "label": label, "detail": detail,
             "cost_usd": float(cost_usd), "input_tokens": input_tokens, "output_tokens": output_tokens,
+            "reasoning_tokens": reasoning_tokens,   # part of output_tokens (thinking)
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
         return float((ref.get().to_dict() or {}).get("balance_usd", 0.0) or 0.0)
@@ -920,3 +926,83 @@ def delete_category(db, cat_id: str) -> None:
             f'Cannot delete "{cur["name"]}" — {cur["book_count"]} book(s) use it. '
             "Change those books to another category first.")
     db.collection(COLLECTION_CATEGORIES).document(cat_id).delete()
+
+
+# ─── Classroom usage records ──────────────────────────────────────────────────────
+# Live classes themselves live in memory (app/core/classroom.py); what they COST is
+# kept here so it survives the class: one session doc per class (settings + running
+# totals, updated atomically) and one doc per answered question.
+
+def save_classroom_session(db, code: str, data: dict) -> None:
+    if db is None:
+        return
+    try:
+        db.collection(COLLECTION_CLASSROOM_SESSIONS).document(code).set(data, merge=True)
+    except Exception:
+        logger.exception("save_classroom_session failed for %s", code)
+
+
+def record_classroom_answer(db, code: str, answer: dict) -> None:
+    """Stores one answered question's tokens and cost, and adds them to the class totals."""
+    if db is None:
+        return
+    try:
+        db.collection(COLLECTION_CLASSROOM_ANSWERS).add(answer)
+        db.collection(COLLECTION_CLASSROOM_SESSIONS).document(code).set({
+            "answers": firestore.Increment(1),
+            "input_tokens": firestore.Increment(int(answer.get("input_tokens", 0))),
+            "output_tokens": firestore.Increment(int(answer.get("output_tokens", 0))),
+            "cost_usd": firestore.Increment(float(answer.get("cost_usd", 0.0))),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }, merge=True)
+    except Exception:
+        logger.exception("record_classroom_answer failed for %s", code)
+
+
+# ── Masters > Thinking Levels ──────────────────────────────────────────────
+# One doc per model: {"model_id", "parameter", "levels": [{"name", "value", "order"}, ...],
+# "updated_by", "updated_at"} (see app/core/thinking.py).
+# Kept apart from model_pricing because set_model_pricing() replaces that whole doc.
+
+def list_thinking_levels(db) -> list[dict]:
+    if db is None:
+        return []
+    try:
+        out = []
+        for d in db.collection(COLLECTION_THINKING_LEVELS).stream():
+            data = d.to_dict() or {}
+            if data.get("model_id"):
+                out.append({"model_id": data["model_id"], "parameter": data.get("parameter") or "auto",
+                            "levels": list(data.get("levels") or []),
+                            "updated_by": data.get("updated_by", ""),
+                            "updated_at": data.get("updated_at")})
+        return out
+    except Exception:
+        logger.exception("list_thinking_levels failed")
+        return []
+
+
+def set_thinking_levels(db, model_id: str, parameter: str, levels: list[dict], updated_by: str = "") -> bool:
+    if db is None:
+        return False
+    try:
+        from datetime import datetime, timezone
+        db.collection(COLLECTION_THINKING_LEVELS).document(_pricing_doc_id(model_id)).set({
+            "model_id": model_id, "parameter": parameter, "levels": list(levels), "updated_by": updated_by,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        })
+        return True
+    except Exception:
+        logger.exception("set_thinking_levels failed for %s", model_id)
+        return False
+
+
+def delete_thinking_levels(db, model_id: str) -> bool:
+    if db is None:
+        return False
+    try:
+        db.collection(COLLECTION_THINKING_LEVELS).document(_pricing_doc_id(model_id)).delete()
+        return True
+    except Exception:
+        logger.exception("delete_thinking_levels failed for %s", model_id)
+        return False

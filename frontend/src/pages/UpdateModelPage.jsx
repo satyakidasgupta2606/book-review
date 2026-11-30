@@ -33,6 +33,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editBilling, setEditBilling] = useState("token");
   const [editModelType, setEditModelType] = useState("model");
+  const [editReasoning, setEditReasoning] = useState("");   // "yes" | "no" | "" (not set yet)
   const [editPricingSchedule, setEditPricingSchedule] = useState([emptyPricingRow()]);
   const [rowBusy, setRowBusy] = useState(false);
   const [rowError, setRowError] = useState("");
@@ -193,6 +194,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
     setEditDisplayName(m.display_name || "");
     setEditBilling(m.billing || "token");
     setEditModelType(m.model_type || "model");
+    setEditReasoning(m.reasoning === true ? "yes" : m.reasoning === false ? "no" : "");
 
     const existingPricing = (m.pricing_schedule || []).map((e) => ({
       input_price_usd: String(e.input_price_usd ?? ""),
@@ -260,11 +262,16 @@ export default function UpdateModelPage({ onModelsChanged }) {
       return setRowError("At least one pricing row must be dated today or earlier — every row is in the future.");
     }
 
+    if (editModelType === "model" && !editReasoning) {
+      setRowError("Choose Reasoning Model: Yes or No.");
+      return;
+    }
     setRowBusy(true);
     try {
       const updated = await api.upsertPricing(
         modelId, parsedPricing, editDisplayName.trim(), editModelType,
-        editModelType === "rank" ? editBilling : "token"
+        editModelType === "rank" ? editBilling : "token",
+        editModelType === "model" ? editReasoning === "yes" : null
       );
       patchLocal(modelId, updated);
       setRowMessage("Saved.");
@@ -449,6 +456,26 @@ export default function UpdateModelPage({ onModelsChanged }) {
                           <option value="tts">Voice (TTS)</option>
                         </select>
                       </div>
+                      {editModelType === "model" && (
+                        <div>
+                          <label>Reasoning Model</label>
+                          <select value={editReasoning} onChange={(e) => setEditReasoning(e.target.value)} disabled={rowBusy}>
+                            <option value="">— choose —</option>
+                            <option value="yes">Yes</option>
+                            <option value="no">No</option>
+                          </select>
+                          <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
+                            Yes if the model thinks before answering (e.g. Gemini 3.x, OpenAI gpt-5 / o-series, Claude with
+                            thinking). Yes enables the Thinking dropdowns and the 🧠 Reasoning button for this model; No sends
+                            no thinking setting.
+                          </div>
+                          {!editReasoning && (
+                            <div style={{ fontSize: "0.74rem", color: "#F6AD55", marginTop: 4 }}>
+                              Not set yet: LangChain's model data decides until you choose.
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                         <div>
                           <label>Model Id</label>

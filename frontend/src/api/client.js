@@ -1,3 +1,4 @@
+import { pollDelay } from "../constants/polling";
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8001";
 
 function getToken() {
@@ -80,6 +81,13 @@ export const api = {
   updateBook: (fileName, title, author, date, comment, category) =>
     request(`/books/${encodeURIComponent(fileName)}`, { method: "PATCH", body: { title, author, date, comment, category } }),
   listCategories: () => request("/categories"),
+  // Masters > Thinking Levels — which thinking levels each chat model allows
+  listThinkingLevels: () => request("/thinking-levels"),
+  // levels: [{ name, value, order }]; parameter: "auto" | "thinking_level" | "reasoning_effort" | "thinking_budget" | ...
+  saveThinkingLevels: (model_id, parameter, levels) =>
+    request("/thinking-levels", { method: "PUT", body: { model_id, parameter, levels } }),
+  deleteThinkingLevels: (model_id) =>
+    request(`/thinking-levels?model_id=${encodeURIComponent(model_id)}`, { method: "DELETE" }),
   createCategory: (name) => request("/categories", { method: "POST", body: { name } }),
   renameCategory: (id, name) => request(`/categories/${encodeURIComponent(id)}`, { method: "PUT", body: { name } }),
   deleteCategory: (id) => request(`/categories/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -119,19 +127,26 @@ export const api = {
   getJob: (jobId) => request(`/jobs/${jobId}`),
 
   // ── Query ─────────────────────────────────────────────────────────────
-  startRagQuery: (question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history, lesson) =>
+  startRagQuery: (question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history, lesson,
+                  thinking = "auto") =>
     request("/query/rag", {
       method: "POST",
       // lesson: null, or { whole_chapter, lesson_minutes, include_exercises }
+      // thinking: "auto" | "default" | "minimal" | "low" | "medium" | "high"
       body: { question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history,
-              ...(lesson || {}) },
+              thinking, ...(lesson || {}) },
     }),
 
   // ── Export ────────────────────────────────────────────────────────────
   exportPdf: (question, answer, filename, model) =>
     request("/export/pdf", { method: "POST", body: { question, answer, filename, model } }),
-  saveAnalysis: (question, answer, books, model) =>
-    request("/export/save-analysis", { method: "POST", body: { question, answer, books, model } }),
+  saveAnalysis: (question, answer, books, model, prompts = [], chapter = null) =>
+    request("/export/save-analysis", { method: "POST", body: { question, answer, books, model, prompts, chapter } }),
+  // 🧩 Embed lecture: search a saved lecture by meaning during a class
+  lectureIndexSettings: () => request("/export/lecture-index-settings"),
+  lectureIndexStatus: (id) => request(`/export/history/${encodeURIComponent(id)}/lecture-index`),
+  buildLectureIndex: (id, chunk_size) =>
+    request(`/export/history/${encodeURIComponent(id)}/lecture-index`, { method: "POST", body: { chunk_size } }),
   getAnalysisHistory: (books) => {
     const params = new URLSearchParams();
     books.forEach((b) => params.append("books", b));
@@ -144,6 +159,34 @@ export const api = {
   // Teacher voice (Gemini TTS). confirm=false → {status:"ready"|"running"|"estimate", ...}
   teacherAudio: (recordId, confirm = false) =>
     request(`/export/history/${encodeURIComponent(recordId)}/teacher-audio`, { method: "POST", body: { confirm } }),
+  // ── Classroom ─────────────────────────────────────────────────────────
+  // Teacher (logged in)
+  startClass: (record_id, mode, threshold, model_id = null, rerank_model = null) =>
+    request("/classroom/start", { method: "POST", body: { record_id, mode, threshold, model_id, rerank_model } }),
+  myClasses: () => request("/classroom/mine"),
+  classTeacherState: (code, since = 0) =>
+    request(`/classroom/${encodeURIComponent(code)}/teacher-state?since=${since}`),
+  classControl: (code, action, position) =>
+    request(`/classroom/${encodeURIComponent(code)}/control`, { method: "POST", body: { action, position } }),
+  classTeacherAsk: (code, text) =>
+    request(`/classroom/${encodeURIComponent(code)}/teacher-question`, { method: "POST", body: { text } }),
+  classSettings: (code, settings) =>
+    request(`/classroom/${encodeURIComponent(code)}/settings`, { method: "POST", body: settings }),
+  classAnswerNow: (code) => request(`/classroom/${encodeURIComponent(code)}/answer-now`, { method: "POST" }),
+  classRemove: (code, student_id) =>
+    request(`/classroom/${encodeURIComponent(code)}/remove`, { method: "POST", body: { student_id } }),
+  classEnd: (code) => request(`/classroom/${encodeURIComponent(code)}/end`, { method: "POST" }),
+  classTeacherAudio: (code) => request(`/classroom/${encodeURIComponent(code)}/teacher-audio`),
+  // Students (public — the class link is the invitation; token comes from join)
+  classInfo: (code) => request(`/classroom/${encodeURIComponent(code)}/info`),
+  classJoin: (code, name) =>
+    request(`/classroom/${encodeURIComponent(code)}/join`, { method: "POST", body: { name } }),
+  classState: (code, token, since = 0) =>
+    request(`/classroom/${encodeURIComponent(code)}/state?${new URLSearchParams({ token, since })}`),
+  classAsk: (code, token, text) =>
+    request(`/classroom/${encodeURIComponent(code)}/question`, { method: "POST", body: { token, text } }),
+  classAudio: (code, token) =>
+    request(`/classroom/${encodeURIComponent(code)}/audio?${new URLSearchParams({ token })}`),
   downloadTeacherAudio: (path) =>
     request(`/export/teacher-audio?${new URLSearchParams({ path }).toString()}`),
 
@@ -166,12 +209,14 @@ export const api = {
     pricing_schedule,
     display_name = "",
     model_type = "model",
-    billing = "token"
+    billing = "token",
+    reasoning = null        // LLM models: true / false ("Reasoning Model" Yes/No)
   ) =>
     request("/payments/pricing", {
       method: "POST",
       body: {
         model_id, display_name, model_type, billing,
+        reasoning: model_type === "model" ? reasoning : null,
         pricing_schedule: pricing_schedule || [],
       },
     }),
@@ -188,12 +233,14 @@ export const api = {
 
 /** Poll a background job until it reaches a terminal state.
  *  onProgress(job) is called on every poll; returns the finished job. */
+// Checks pause while the tab is hidden or the user is idle (the job keeps running on the
+// server) and resume straight away when they come back — see constants/polling.js.
 export async function pollJob(jobId, onProgress, intervalMs = 1200) {
   while (true) {
     const job = await api.getJob(jobId);
     onProgress?.(job);
     if (job.status === "done" || job.status === "error") return job;
-    await new Promise((r) => setTimeout(r, intervalMs));
+    await pollDelay(intervalMs);
   }
 }
 

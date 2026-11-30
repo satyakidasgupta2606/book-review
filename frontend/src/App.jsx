@@ -12,6 +12,8 @@ import PaymentPage from "./pages/PaymentPage";
 import AddModelPage from "./pages/AddModelPage";
 import UpdateModelPage from "./pages/UpdateModelPage";
 import CategoryPage from "./pages/CategoryPage";
+import ThinkingLevelsPage from "./pages/ThinkingLevelsPage";
+import { api } from "./api/client";
 
 // adminOnly groups are hidden entirely for non-admin users (admin !== "Y") —
 // new signups default to admin="N" (see backend/app/routers/auth.py), so
@@ -39,6 +41,7 @@ const MENU = [
       { id: "addmodel", label: "Add Model" },
       { id: "updatemodel", label: "Update Model" },
       { id: "category", label: "Category" },
+      { id: "thinking", label: "Thinking Levels" },
     ],
   },
 ];
@@ -59,7 +62,15 @@ function flattenLeaves(menu) {
 export default function App() {
   const { user, booting } = useAuth();
   const [tab, setTab] = useState("rag");
-  const [selectedModel, setSelectedModel] = useState("");
+  // Side panel: two model dropdowns. Either may be blank.
+  //   both chosen → reasoning model writes Whole chapter lessons; non-reasoning model answers
+  //                 questions (incl. follow-ups) and does the follow-up search rewrite;
+  //   one chosen  → that model does everything.
+  const [reasoningModel, setReasoningModel] = useState("");
+  const [nonReasoningModel, setNonReasoningModel] = useState("");
+  const answerModel = nonReasoningModel || reasoningModel;   // questions, follow-ups, rewrite
+  const lessonModel = reasoningModel || nonReasoningModel;   // Whole chapter lessons
+  const selectedModel = answerModel;                         // pages with a single model (Direct, Payment, PDF)
   // Sidebar's "Chunks pulled" slider (4-200) — overrides RETRIEVAL_K per
   // query. Lifted up here (not local to Sidebar) since QueryRagPage also
   // needs the current value when it submits a query.
@@ -71,6 +82,9 @@ export default function App() {
   // configured Max Token ceiling, but only downward (see invoke_tracked's
   // min() logic) — never lets a query exceed the admin's real limit.
   const [maxTokens, setMaxTokens] = useState(2048);
+  // Thinking level for answers and lesson parts: "auto" = config.THINKING_LEVELS per task,
+  // "default" = the model's own default, or minimal / low / medium / high.
+  const [thinking, setThinking] = useState("auto");
   const [rerankModel, setRerankModel] = useState("none");
   // Bumping this key forces the query pages to re-fetch their book lists
   // after an embed finishes — same effect as the Streamlit app clearing its
@@ -86,6 +100,11 @@ export default function App() {
   // happened, instead of only updating on the next full page load.
   const [balanceVersion, setBalanceVersion] = useState(0);
   const bumpBalanceVersion = () => setBalanceVersion((v) => v + 1);
+  // Masters > Thinking Levels: model_id → allowed levels. Every Thinking dropdown is built from it.
+  const [thinkingMaster, setThinkingMaster] = useState({});
+  const [thinkingVersion, setThinkingVersion] = useState(0);
+  // Side-panel Thinking level follows the reasoning model (or the only model chosen).
+  const thinkingLevels = thinkingMaster[lessonModel] || [];
 
   const isAdmin = user?.admin === "Y";
   const visibleMenu = visibleMenuFor(isAdmin);
@@ -112,13 +131,36 @@ export default function App() {
   // object reference (which changes on every login call regardless of
   // whether it's actually a different person).
   useEffect(() => {
-    setSelectedModel("");
+    setReasoningModel("");
+    setNonReasoningModel("");
     setRetrievalK(8);
     setMaxPassages(null);
     setMaxTokens(2048);
+    setThinking("auto");
     setRerankModel("none");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.email]);
+
+  useEffect(() => {
+    if (!user) return;
+    let alive = true;
+    api.listThinkingLevels()
+      .then((r) => {
+        if (!alive) return;
+        const map = {};
+        for (const m of r.models || [])   // "Reasoning Model: No" → no Thinking levels offered
+          if (m.levels?.length && m.reasoning_flag !== false) map[m.model_id] = m.levels.map((l) => l.name);
+        setThinkingMaster(map);
+      })
+      .catch(() => alive && setThinkingMaster({}));
+    return () => { alive = false; };
+  }, [user?.email, thinkingVersion, modelsVersion]);
+
+  // A specific level the newly selected model doesn't allow falls back to Auto.
+  useEffect(() => {
+    if (!["auto", "default"].includes(thinking) && !thinkingLevels.includes(thinking)) setThinking("auto");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lessonModel, thinkingMaster]);
 
   if (booting) return <div className="spinner" style={{ padding: 40 }}>Loading…</div>;
   if (!user) return <AuthPage />;
@@ -126,8 +168,10 @@ export default function App() {
   return (
     <div className="app-shell">
       <Sidebar
-        selectedModel={selectedModel}
-        onModelChange={setSelectedModel}
+        reasoningModel={reasoningModel}
+        onReasoningModelChange={setReasoningModel}
+        nonReasoningModel={nonReasoningModel}
+        onNonReasoningModelChange={setNonReasoningModel}
         modelsVersion={modelsVersion}
         balanceRefreshKey={balanceVersion}
         retrievalK={retrievalK}
@@ -137,6 +181,9 @@ export default function App() {
         onMaxPassagesChange={setMaxPassages}
         maxTokens={maxTokens}
         onMaxTokensChange={setMaxTokens}
+        thinking={thinking}
+        onThinkingChange={setThinking}
+        thinkingLevels={thinkingLevels}
         rerankModel={rerankModel}
         onRerankModelChange={setRerankModel}
       />
@@ -152,13 +199,14 @@ export default function App() {
 
         {tab === "add" && isAdmin && <AddBookPage onBooksChanged={bumpBooksVersion} />}
         {tab === "details" && isAdmin && <BookDetailsPage onBooksChanged={bumpBooksVersion} />}
-        {tab === "rag" && <QueryRagPage key={booksVersion} selectedModel={selectedModel} retrievalK={retrievalK} maxPassages={maxPassages} onSelectedCountChange={setSelectedBookCount} maxTokens={maxTokens} rerankModel={rerankModel} onQueryComplete={bumpBalanceVersion} />}
+        {tab === "rag" && <QueryRagPage key={booksVersion} selectedModel={answerModel} lessonModel={lessonModel} thinkingMaster={thinkingMaster} retrievalK={retrievalK} maxPassages={maxPassages} onSelectedCountChange={setSelectedBookCount} maxTokens={maxTokens} rerankModel={rerankModel} thinking={thinking} thinkingLevels={thinkingLevels} onQueryComplete={bumpBalanceVersion} />}
         {tab === "wordcloud" && <WordCloudPage />}
         {tab === "embed" && isAdmin && <EmbedManagePage key={booksVersion} />}
         {tab === "payment" && <PaymentPage selectedModel={selectedModel} rerankModel={rerankModel} onPaymentComplete={bumpBalanceVersion} />}
         {tab === "addmodel" && isAdmin && <AddModelPage onModelsChanged={bumpModelsVersion} />}
         {tab === "updatemodel" && isAdmin && <UpdateModelPage onModelsChanged={bumpModelsVersion} />}
         {tab === "category" && isAdmin && <CategoryPage />}
+        {tab === "thinking" && isAdmin && <ThinkingLevelsPage onChanged={() => setThinkingVersion((v) => v + 1)} />}
       </main>
     </div>
   );

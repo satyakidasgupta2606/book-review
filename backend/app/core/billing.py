@@ -58,11 +58,11 @@ def per_million_cost(price_per_1m: float, tokens: float) -> float:
 # Admins register Embed and Rank entries in Masters → Add Model (Model Type).
 # A registered entry overrides the built-in default below. Rank entries are
 # matched to the sidebar's reranker choice by name: model id or display name
-# containing "bge", "cohere" or "gemini".
+# containing "cohere" or "gemini".
 
 # Rank entries must have a model id starting with one of these; the prefix decides
 # which sidebar option the entry prices.
-RANK_PREFIXES = {"cohere:": "cohere", "bge:": "bge", "google_genai:": "gemini"}
+RANK_PREFIXES = {"cohere:": "cohere", "google_genai:": "gemini"}
 
 
 class MissingPriceError(Exception):
@@ -135,7 +135,7 @@ def resolve_prices(registered: list[dict]) -> dict:
             key = rank_key_for(mid)
             if key:
                 # `model` is what the provider is called with: Gemini wants the full
-                # "google_genai:..." id; Cohere / BGE want it without their prefix.
+                # "google_genai:..." id; Cohere wants it without its prefix.
                 model = mid if key == "gemini" else mid.split(":", 1)[1]
                 prices.setdefault("rank", {})[mid] = {**_rank_price_entry(m), "method": key, "model": model}
     return prices

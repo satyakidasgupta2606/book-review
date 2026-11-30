@@ -21,6 +21,72 @@ COLLECTION_GROUNDING_CITATIONS = "grounding_citations"  # every URL Google Searc
                                                         # tagged by admin email + question (see save_grounding_citations)
 COLLECTION_USERS   = "book_review_users"
 COLLECTION_CATEGORIES = "book_categories"  # Masters > Category (admin-managed list of book categories)
+COLLECTION_CLASSROOM_SESSIONS = "classroom_sessions"  # one doc per live class: settings + running AI usage totals
+COLLECTION_THINKING_LEVELS = "model_thinking_levels"  # Masters > Thinking Levels: which levels each model allows
+COLLECTION_CLASSROOM_ANSWERS  = "classroom_answers"   # one doc per AI-answered question: tokens + cost (see classroom.py)
+# ══ Classroom ═════════════════════════════════════════════════════════════════
+# Everything below tunes live classes (app/core/classroom.py, app/core/lecture_index.py).
+# Sizes are in characters (≈4 characters per token). Restart the backend after changing.
+
+# ── Class limits ──
+MAX_STUDENTS            = 200       # students who can join one class
+MAX_QUESTION_CHARS      = 600       # longest question a student can type
+MAX_PENDING_PER_STUDENT = 3         # unanswered questions one student may have waiting
+IDLE_EXPIRY_SECONDS     = 8 * 3600  # forget classes nobody has touched for 8 hours
+
+# ── How much material each round sends ──
+# What each round sends. Three ways:
+#   "relevant" — search by meaning: the best book passages + the relevant lecture pieces + what was being
+#                said when the question was asked (the limits below);
+#   "full"     — everything saved, no search: book material up to FULL_BOOK_CHARS and the lecture up to
+#                FULL_LECTURE_CHARS (longer material is cut);
+#   "auto"     — "full" when the class's book material + lecture together are at most
+#                CLASS_SEND_ALL_UNDER_CHARS (cheap, and nothing can be missed), otherwise "relevant".
+# New classes start with CLASSROOM_MATERIAL_DEFAULT; the teacher can override it under "Advanced".
+CLASSROOM_MATERIAL_DEFAULT = "auto"
+CLASS_SEND_ALL_UNDER_CHARS = 25_000
+FULL_BOOK_CHARS       = 60_000      # full-material mode: book material sent per round (the rest is cut)
+FULL_LECTURE_CHARS    = 40_000      # full-material mode: lecture text sent per round (the rest is cut)
+BOOK_CONTEXT_CHARS    = 12_000      # relevant mode: book passages sent per round
+CLASS_LECTURE_HITS_CHARS = 6_000    # relevant mode, embedded lecture: lecture pieces found by meaning
+LECTURE_CONTEXT_CHARS = 12_000      # cap on the "what was being said" excerpts together
+# "What was being said when the question was asked": lecture text before / after that moment.
+#   Lecture embedded     → shorter window (other parts are found by meaning):
+NOW_BEFORE_CHARS      = 1_500
+NOW_AFTER_CHARS       = 400
+#   Lecture not embedded → longer window (the only lecture context there is):
+LECTURE_BEFORE_CHARS  = 3_000
+LECTURE_AFTER_CHARS   = 800
+RECENT_QA_IN_PROMPT   = 3           # earlier questions + answers of this class shown for continuity
+
+# ── Finding material (relevant mode) ──
+#   • the book's FAISS index is searched with each question, limited to the lesson's chapter
+#     (or, for a normal saved query, to the passages its answer was written from);
+#   • the lecture is searched by meaning once the teacher has clicked "🧩 Embed lecture";
+#   • the hits are ranked with the side panel's "Rank passages with" model chosen when the class starts.
+CLASS_BOOK_HITS_PER_QUESTION    = 6   # book passages fetched per question (before ranking)
+CLASS_LECTURE_HITS_PER_QUESTION = 3   # lecture pieces fetched per question (before ranking)
+BOOK_CHUNK_CHARS      = 1_200       # fallback word matching: piece size the saved material is cut into
+# How a book chunk is recognised as one of the passages a saved query's answer was written from:
+# its first N characters (spacing ignored) must appear in the saved material. This only identifies
+# chunks; it doesn't change how much is sent. Don't change unless two different chunks in a book start
+# with the same long text (then raise it); below ~80, chunks that share an opening heading can be confused.
+CLASS_MATCH_PREFIX_CHARS = 160
+
+# ── 🧩 Embed lecture: chunk-size slider ──
+# A lecture is spoken prose (~850 characters per minute of audio), so 1,000 characters ≈ one minute
+# ≈ one explanation step: small enough that a question matches one idea, big enough to keep a
+# derivation step together.
+LECTURE_CHUNK_DEFAULT = 1000
+LECTURE_CHUNK_MIN     = 300
+LECTURE_CHUNK_MAX     = 3000
+LECTURE_CHUNK_STEP    = 100
+LECTURE_CHUNK_OVERLAP = 0.15        # overlap between lecture pieces, as a share of the chunk size
+
+# ── AI calls ──
+MAX_QUESTIONS_PER_CALL = 8          # bigger rounds are split into several calls
+ANSWER_MAX_TOKENS      = 1_500      # output allowance per question in a call
+CALL_MAX_TOKENS        = 8_000      # output cap for one call
 
 
 class ReviewField:
@@ -80,19 +146,11 @@ RERANK_PASSAGE_CHARS    = 2500
 HISTORY_TURNS_IN_FULL   = 6
 HISTORY_MAX_TURNS       = 20
 # Which model does the ranking is NOT configured here: the "Rank passages with" dropdown lists
-# the Rank entries admins add in Masters (Model Id like google_genai:..., cohere:..., bge:...).
+# the Rank entries admins add in Masters (Model Id like google_genai:... or cohere:...).
 RERANK_GEMINI_BATCH     = 25   # passages scored per Gemini call
 # Cohere reranker: plain REST call (uses the `requests` package already in
 # requirements) — only needs an API key from https://dashboard.cohere.com.
 COHERE_API_KEY          = os.getenv("COHERE_API_KEY", "")
-# BGE reranker: local cross-encoder; needs `pip install sentence-transformers`
-# (pulls in torch). Defaults to CPU so it can't compete with the answering
-# model for GPU memory; set RERANK_BGE_DEVICE to "cuda" here to use a GPU.
-RERANK_BGE_DEVICE       = "cpu"
-# Keep BGE from starving the machine (torch otherwise grabs every CPU core and ~2-3 GB RAM):
-RERANK_BGE_THREADS      = 2       # CPU threads torch may use
-RERANK_BGE_BATCH        = 4         # passages scored at a time
-RERANK_BGE_MIN_FREE_MB  = 3000  # refuse to load below this free RAM (0 = no check)
 
 # Every retrieval score gets appended here as a plain text log, one line
 # per chunk, on every query — a local file rather than routed through
@@ -240,3 +298,20 @@ TTS_API_VERSION   = "v1beta"      # the TTS models are served on v1beta
 TTS_PARALLEL      = 1             # parts recorded at the same time (preview models have low per-minute limits)
 TTS_RETRIES       = 6             # attempts per part on rate limits / server errors (waits 20, 40, 60, 80, 90 s)
 TTS_CHUNK_CHARS   = 2500          # text per request, ≈ 3 minutes of speech
+
+
+# ── Thinking ("reasoning") levels per kind of AI call ────────────────────────
+# Gemini 3.x models think before answering, and thinking tokens are billed as OUTPUT — often
+# more than the answer itself. Calls that don't need deep reasoning are set lower here.
+# Values: "minimal" | "low" | "medium" | "high", or None to leave the model's default.
+# Masters > Thinking Levels decides which levels each model allows: a model with no entry there
+# gets no thinking setting at all (model default), and a level the model doesn't allow is moved
+# to the nearest one it does. Gemini 2.5 models get a matching thinking budget instead;
+# OpenAI / Anthropic models get reasoning_effort. "auto" in the dropdowns means these values.
+THINKING_LEVELS = {
+    "lesson":    "low",   # writing one part of a whole-chapter lesson from its book text
+    "classroom": "low",   # answering students' questions from the lecture + book passages
+    "rerank":    "low",   # Gemini scoring passages for relevance
+    "rewrite":   "low",   # turning a follow-up question into a standalone search query
+    "query":     None,    # normal Query Reviews answers — model default
+}

@@ -11,14 +11,13 @@ Methods (the keys the frontend sends as `rerank_model`):
   none    — no re-ranking; FAISS similarity order only (today's behaviour)
   gemini  — an LLM scores each passage; one extra Gemini call per ~25 passages
   cohere  — Cohere Rerank over REST (needs COHERE_API_KEY)
-  bge     — local BAAI/bge-reranker-base cross-encoder (needs sentence-transformers)
 
 If the chosen method cannot run for ANY reason (missing key, missing package,
 network or quota error, malformed model output) rerank() returns no scores
 (used="none") and says so in RerankOutcome.note; the caller then keeps the
 passages in similarity order — a failed reranker must never fail the query.
 
-Heavy imports (langchain, torch, firebase) are done lazily inside the
+Heavy imports (langchain, firebase) are done lazily inside the
 functions that need them, so importing this module is cheap and safe.
 """
 
@@ -29,20 +28,17 @@ import logging
 import math
 import os
 import re
-import threading
 import time
 from dataclasses import dataclass
 
 from app.core.billing import rank_cost_usd, rank_key_for, rank_label, require_rank_price
 from app.config import (
     COHERE_API_KEY,
-    RERANK_BGE_BATCH,
-    RERANK_BGE_DEVICE,
-    RERANK_BGE_MIN_FREE_MB,
-    RERANK_BGE_THREADS,
     RERANK_GEMINI_BATCH,
     RERANK_PASSAGE_CHARS,
 )
+
+from app.config import THINKING_LEVELS  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +49,7 @@ class RerankOutcome:
     scores: list[float]   # one 0-1 score per input passage, same order; [] if the method failed
     used: str             # Masters model id that produced the scores ("none" if ranking failed)
     note: str = ""        # non-empty when a fallback happened (shown to the user)
-    tokens_in: int = 0     # estimated input tokens sent (Cohere/BGE; Gemini's real usage is logged by invoke_tracked)
+    tokens_in: int = 0     # estimated input tokens sent (Cohere; Gemini's real usage is logged by invoke_tracked)
     elapsed_s: float = 0.0
     cost_usd: float = 0.0  # what the attempt cost, to be deducted from the user's wallet
                            # (counts calls that were paid for even if the method then fell back)
@@ -136,7 +132,8 @@ def gemini_scores(question: str, passages: list[str], session_id: str, meter: li
             # token panel, and the cost is reported via `meter` so rerank()'s caller
             # deducts it from the wallet at the rerank price (not the chat-model price).
             resp = invoke_tracked(llm, prompt, session_id, label="Rerank (Gemini)",
-                                 price_fn=lambda i, o: rank_cost_usd(model_id, prices, 1, i, o))
+                                 price_fn=lambda i, o: rank_cost_usd(model_id, prices, 1, i, o),
+                                 thinking=THINKING_LEVELS.get("rerank"), thinking_model_id=model_id)
             usage = getattr(resp, "usage_metadata", None) or {}
             in_tok = int(usage.get("input_tokens", 0)) or max(1, len(prompt) // 4)
             out_tok = int(usage.get("output_tokens", 0)) or max(1, len(extract_text(resp.content)) // 4)
@@ -192,89 +189,16 @@ def cohere_scores(question: str, passages: list[str], session_id: str, meter: li
     return scores
 
 
-# ─── BGE (local cross-encoder) ───────────────────────────────────────────────
-
-_bge_lock = threading.Lock()
-_bge_models: dict = {}
-_bge_errors: dict = {}      # model name -> why loading failed (so a broken model isn't retried on every question)
-
-
-def _check_free_memory() -> None:
-    """Loading torch + the model needs ~2-3 GB of free RAM. On a machine that is already
-    full (e.g. a local LLM is loaded) it can freeze the whole computer or kill the server,
-    so refuse up front — the query then keeps similarity order with a clear note."""
-    if RERANK_BGE_MIN_FREE_MB <= 0:
-        return
-    try:
-        import psutil
-        free_mb = psutil.virtual_memory().available / (1024 * 1024)
-    except Exception:
-        return                                   # can't measure -> don't block
-    if free_mb < RERANK_BGE_MIN_FREE_MB:
-        raise RuntimeError(f"not enough free memory to load the BGE model "
-                           f"({free_mb:,.0f} MB free, needs about {RERANK_BGE_MIN_FREE_MB:,} MB)")
-
-
-def _load_bge(model_name: str):
-    with _bge_lock:
-        if model_name not in _bge_models:
-            try:
-                from sentence_transformers import CrossEncoder
-            except ImportError as ex:
-                raise RuntimeError("sentence-transformers is not installed on the server") from ex
-            if model_name in _bge_errors:
-                raise RuntimeError(f"BGE model {model_name} could not be loaded earlier ({_bge_errors[model_name]}); "
-                                   f"fix it and restart the backend")
-            _check_free_memory()          # not cached: memory may free up later
-            try:
-                import torch
-                torch.set_num_threads(max(1, RERANK_BGE_THREADS))   # don't let torch take every core
-            except Exception:
-                pass
-            logger.info("Loading BGE reranker %s on %s (first use downloads the model)",
-                        model_name, RERANK_BGE_DEVICE)
-            try:
-                _bge_models[model_name] = CrossEncoder(model_name, max_length=512,
-                                                    device=None if RERANK_BGE_DEVICE.lower() in ("", "auto") else RERANK_BGE_DEVICE)
-            except Exception as ex:           # bad model name, no network for the first download, ...
-                _bge_errors[model_name] = " ".join(str(ex).split())[:200]
-                raise RuntimeError(f"BGE model {model_name} could not be loaded: {ex}") from ex
-        return _bge_models[model_name]
-
-
-def bge_scores(question: str, passages: list[str], session_id: str, meter: list[float],
-               prices: dict | None = None, trace: list | None = None, model_id: str = "") -> list[float]:
-    entry = require_rank_price(prices or {}, model_id)
-    model = _load_bge(entry["model"])
-    pairs = [(question, _clip(p)) for p in passages]
-    raw = [float(s) for s in model.predict(pairs, batch_size=max(1, RERANK_BGE_BATCH), show_progress_bar=False)]
-    meter.append(rank_cost_usd(model_id, prices, 1, sum(len(q) + len(c) for q, c in pairs) // 4))   # 0 unless the admin priced it
-    if any(s < 0.0 or s > 1.0 for s in raw):            # raw logits → probability
-        raw = [1.0 / (1.0 + math.exp(-max(-60.0, min(60.0, s)))) for s in raw]
-    return raw
-
-
 # ─── availability (for the dropdown) ─────────────────────────────────────────
 
 def availability(model_id: str) -> tuple[bool, str]:
     """Can this Rank model run on this server right now? (ok, short reason when not)."""
     key = rank_key_for(model_id)
-    if key == "bge":
-        import importlib.util
-        try:
-            if importlib.util.find_spec("sentence_transformers") is None:
-                return False, "sentence-transformers is not installed on the server"
-        except Exception:
-            return False, "sentence-transformers is not installed on the server"
-        model = model_id.split(":", 1)[1]
-        if model in _bge_errors:
-            return False, f"could not load the model: {_bge_errors[model]}"
-        return True, ""
     if key == "cohere":
         return (True, "") if COHERE_API_KEY else (False, "COHERE_API_KEY is not set on the server")
     if key == "gemini":
         return (True, "") if os.getenv("GOOGLE_API_KEY") else (False, "GOOGLE_API_KEY is not set on the server")
-    return False, "Model Id must start with cohere:, bge: or google_genai:"
+    return False, "Model Id must start with cohere: or google_genai:"
 
 
 # ─── dispatcher ──────────────────────────────────────────────────────────────
@@ -282,7 +206,6 @@ def availability(model_id: str) -> tuple[bool, str]:
 _METHODS = {
     "gemini": gemini_scores,
     "cohere": cohere_scores,
-    "bge": bge_scores,
 }
 
 
