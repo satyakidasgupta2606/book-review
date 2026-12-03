@@ -1,0 +1,92 @@
+[
+  {
+    "_id": "google_genai_gemini-3_5-flash-lite",
+    "_path": "model_thinking_levels/google_genai_gemini-3_5-flash-lite",
+    "model_id": "google_genai:gemini-3.5-flash-lite",
+    "updated_by": "c@c.com",
+    "updated_at": "2026-11-23T07:25:39.449341+00:00",
+    "parameter": "thinking_level",
+    "levels": [
+      {
+        "value": "minimal",
+        "order": 1,
+        "name": "Minimal"
+      },
+      {
+        "value": "low",
+        "order": 2,
+        "name": "Low"
+      },
+      {
+        "value": "medium",
+        "order": 3,
+        "name": "Medium"
+      },
+      {
+        "value": "high",
+        "order": 4,
+        "name": "High"
+      }
+    ]
+  },
+  {
+    "_id": "google_genai_gemini-3_7-flash",
+    "_path": "model_thinking_levels/google_genai_gemini-3_7-flash",
+    "model_id": "google_genai:gemini-3.7-flash",
+    "updated_by": "c@c.com",
+    "updated_at": "2026-11-23T07:24:59.012043+00:00",
+    "parameter": "thinking_level",
+    "levels": [
+      {
+        "value": "low",
+        "order": 1,
+        "name": "Low"
+      },
+      {
+        "value": "medium",
+        "order": 2,
+        "name": "Medium"
+      },
+      {
+        "value": "high",
+        "order": 3,
+        "name": "High"
+      }
+    ]
+  },
+  {
+    "_id": "gpt-5_6-sol",
+    "_path": "model_thinking_levels/gpt-5_6-sol",
+    "model_id": "gpt-5.6-sol",
+    "updated_by": "c@c.com",
+    "updated_at": "2026-11-23T07:40:44.350910+00:00",
+    "parameter": "reasoning_effort",
+    "levels": [
+      {
+        "value": "low",
+        "order": 1,
+        "name": "Low"
+      },
+      {
+        "value": "medium",
+        "order": 2,
+        "name": "Medium"
+      },
+      {
+        "value": "high",
+        "order": 3,
+        "name": "High"
+      },
+      {
+        "value": "xhigh",
+        "order": 4,
+        "name": "Extra High"
+      },
+      {
+        "value": "max",
+        "order": 5,
+        "name": "Max"
+      }
+    ]
+  }
+]

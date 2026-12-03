@@ -1,0 +1,30 @@
+[
+  {
+    "_id": "2aJeNoWHJSLV7O11frJr",
+    "_path": "book_review_users/a@a.com/payments/NEtkWHCPE23MSWWbH4jR/token_log/2aJeNoWHJSLV7O11frJr",
+    "output_tokens": 621,
+    "input_tokens": 363,
+    "timestamp": "2026-09-02T16:57:17.089928+00:00"
+  },
+  {
+    "_id": "CbFCqsABkLDv0yJ4XeRd",
+    "_path": "book_review_users/a@a.com/payments/NEtkWHCPE23MSWWbH4jR/token_log/CbFCqsABkLDv0yJ4XeRd",
+    "output_tokens": 1222,
+    "input_tokens": 1592,
+    "timestamp": "2026-09-02T12:28:53.348832+00:00"
+  },
+  {
+    "_id": "JWweFd5fWlpON335a9yW",
+    "_path": "book_review_users/a@a.com/payments/NEtkWHCPE23MSWWbH4jR/token_log/JWweFd5fWlpON335a9yW",
+    "output_tokens": 661,
+    "input_tokens": 962,
+    "timestamp": "2026-10-30T14:42:05.820010+00:00"
+  },
+  {
+    "_id": "wnWLaLalenm3kc39m5Tx",
+    "_path": "book_review_users/a@a.com/payments/NEtkWHCPE23MSWWbH4jR/token_log/wnWLaLalenm3kc39m5Tx",
+    "output_tokens": 1067,
+    "input_tokens": 1834,
+    "timestamp": "2026-09-02T09:37:39.573280+00:00"
+  }
+]

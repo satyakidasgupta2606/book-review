@@ -232,7 +232,6 @@ def _credit_payment_for_order(db, email: str, order_id: str, payment_id: str, no
                "gst": to_usd(r["gst_amount_inr"]), "total": to_usd(r["total_inr"])}
         charged_inr = r["total_inr"]
     record = {
-        "model_id": "",
         "amount_paid_usd": usd["amount"],
         "service_charge_pct": service_pct,
         "service_charge_usd": usd["service"],

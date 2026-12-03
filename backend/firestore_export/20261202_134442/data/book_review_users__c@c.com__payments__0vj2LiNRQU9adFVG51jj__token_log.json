@@ -1,0 +1,65 @@
+[
+  {
+    "_id": "6WyOKsUd7tkNRf1fJap5",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/6WyOKsUd7tkNRf1fJap5",
+    "output_tokens": 3171,
+    "input_tokens": 10142,
+    "timestamp": "2026-08-30T19:08:57.253624+00:00"
+  },
+  {
+    "_id": "FiR64YmV0UyLJmycEpxq",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/FiR64YmV0UyLJmycEpxq",
+    "output_tokens": 4996,
+    "input_tokens": 10726,
+    "timestamp": "2026-08-30T18:38:26.045817+00:00"
+  },
+  {
+    "_id": "STHsgOj8kL9RAgYQgDz2",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/STHsgOj8kL9RAgYQgDz2",
+    "output_tokens": 1421,
+    "input_tokens": 1498,
+    "timestamp": "2026-08-28T20:06:46.629666+00:00"
+  },
+  {
+    "_id": "UjNZIE4xy3tWShXyjFkV",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/UjNZIE4xy3tWShXyjFkV",
+    "output_tokens": 1739,
+    "input_tokens": 4805,
+    "timestamp": "2026-08-29T04:19:36.680741+00:00"
+  },
+  {
+    "_id": "eK6OPXdJTdqSMQprkSA3",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/eK6OPXdJTdqSMQprkSA3",
+    "output_tokens": 1683,
+    "input_tokens": 16032,
+    "timestamp": "2026-08-28T20:05:19.495002+00:00"
+  },
+  {
+    "_id": "hFh8QoxWti2SBk1p0VEz",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/hFh8QoxWti2SBk1p0VEz",
+    "output_tokens": 2044,
+    "input_tokens": 4230,
+    "timestamp": "2026-08-29T05:11:17.439844+00:00"
+  },
+  {
+    "_id": "r86eoYZcxm7sDBXDKpSM",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/r86eoYZcxm7sDBXDKpSM",
+    "output_tokens": 2188,
+    "input_tokens": 2200,
+    "timestamp": "2026-08-29T05:47:46.704981+00:00"
+  },
+  {
+    "_id": "uwkihBXdq3jRVc9U1mZd",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/uwkihBXdq3jRVc9U1mZd",
+    "output_tokens": 3067,
+    "input_tokens": 10142,
+    "timestamp": "2026-08-30T18:19:26.004422+00:00"
+  },
+  {
+    "_id": "xAGwHZk0yBG67MwFdAc8",
+    "_path": "book_review_users/c@c.com/payments/0vj2LiNRQU9adFVG51jj/token_log/xAGwHZk0yBG67MwFdAc8",
+    "output_tokens": 3442,
+    "input_tokens": 10142,
+    "timestamp": "2026-08-30T19:08:12.276938+00:00"
+  }
+]

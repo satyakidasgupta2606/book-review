@@ -140,7 +140,6 @@ export default function PaymentPage({ selectedModel, rerankModel, onPaymentCompl
     rzp.open();
   }
 
-  const modelLabel = (id) => catalog?.rows.find((r) => r.model_id === id)?.name || id;
 
   return (
     <div>
@@ -247,7 +246,7 @@ export default function PaymentPage({ selectedModel, rerankModel, onPaymentCompl
           ) : (
             history.map((p) => {
               const isOpen = expandedPaymentId === p.id;
-              const legacy = !!p.model_id;
+              const legacy = !!p.migrated_to_wallet;   // paid before the single balance
               return (
                 <div className="book-card" key={p.id} style={{ padding: 0, overflow: "hidden" }}>
                   <div
@@ -259,7 +258,7 @@ export default function PaymentPage({ selectedModel, rerankModel, onPaymentCompl
                   >
                     <span>
                       <span style={{ color: "#7A8FA6", marginRight: 8 }}>{isOpen ? "▾" : "▸"}</span>
-                      <b>{legacy ? modelLabel(p.model_id) : "Balance top-up"}</b>
+                      <b>Balance top-up</b>
                       <span style={{ color: "#7A8FA6", marginLeft: 10, fontSize: "0.78rem" }}>
                         {fmtUsd(p.total_charged_usd)}
                       </span>

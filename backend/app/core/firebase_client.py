@@ -588,19 +588,9 @@ def _pricing_doc_id(model_id: str) -> str:
 
 
 # ─── Payment history ────────────────────────────────────────────────────────────
-
-def record_payment(db, email: str, payment: dict) -> str | None:
-    """Appends to users/{email}/payments — returns the new doc id, or None on failure."""
-    if db is None:
-        return None
-    try:
-        ref = db.collection(COLLECTION_USERS).document(email).collection("payments").document()
-        ref.set(payment)
-        return ref.id
-    except Exception:
-        logger.exception("record_payment failed for %s", email)
-        return None
-
+# users/{email}/payments: one doc per top-up (written by record_payment_once below).
+# Payments made before the single wallet also hold per-model credit fields; their
+# unspent credit was moved into the wallet once by _migrate_legacy_credit().
 
 def list_payments(db, email: str) -> list[dict]:
     if db is None:
@@ -638,93 +628,6 @@ def compute_remaining_credit(payment: dict, pricing: dict) -> float:
     output_cost = (output_price / output_limit) * float(payment.get("aggregated_output_tokens", 0) or 0) if output_limit > 0 else 0.0
 
     return float(payment.get("amount_paid_usd", 0) or 0) - input_cost - output_cost
-
-
-def promote_oldest_waiting_payment(db, email: str, model_id: str) -> dict | None:
-    """
-    Called right after a payment's remaining credit drops to <= 0 and it's
-    closed — promotes the OLDEST queued ("wait") payment for this (user,
-    model) to "active" (FCFS), ordered by created_at. Returns the
-    newly-activated payment, or None if nothing was waiting (the user
-    genuinely needs to make a new payment).
-    """
-    if db is None:
-        return None
-    try:
-        waiting = [p for p in list_payments(db, email)
-                  if p.get("model_id") == model_id and p.get("status") == "wait"]
-        if not waiting:
-            return None
-        # list_payments() is ordered created_at DESCENDING — pick the
-        # actual oldest by value rather than relying on list position.
-        oldest = min(waiting, key=lambda p: p.get("created_at", ""))
-        col = db.collection(COLLECTION_USERS).document(email).collection("payments")
-        col.document(oldest["id"]).set({"status": "active"}, merge=True)
-        oldest["status"] = "active"
-        return oldest
-    except Exception:
-        logger.exception("promote_oldest_waiting_payment failed for %s/%s", email, model_id)
-        return None
-
-
-def get_active_payment(db, email: str, model_id: str) -> dict | None:
-    """Returns the single active payment for (user, model), or None if
-    there isn't one (either never paid, or the last payment's credit ran
-    out — in which case this also promotes the oldest waiting payment
-    before giving up). Filters in Python rather than a compound Firestore
-    query, since that would need a composite index most setups won't have
-    configured."""
-    if db is None:
-        return None
-    payments = [p for p in list_payments(db, email) if p.get("model_id") == model_id]
-    active = [p for p in payments if p.get("status") == "active"]
-    if active:
-        # Defensive: there should only ever be one, but if something left
-        # more than one active (a bug elsewhere, or manual Firestore
-        # edits), use the most recent — list_payments is already ordered
-        # created_at DESCENDING.
-        return active[0]
-    # Nothing currently active — before giving up, check whether something
-    # is already waiting and promote it (e.g. a queued real payment made
-    # while another was still active).
-    return promote_oldest_waiting_payment(db, email, model_id)
-
-
-def log_token_usage(db, email: str, payment_id: str, input_tokens: float, output_tokens: float,
-                    pricing: dict) -> float | None:
-    """
-    Appends to the payment's full token-consumption log (an actual entry
-    per call, not just an aggregate — "entire token log" per the request),
-    atomically increments the payment's running aggregate counters, and
-    checks whether the resulting remaining credit has dropped to <= 0 —
-    if so, closes the payment and promotes the next payment in line
-    (checking scheduled-but-now-due grants first, then the wait queue).
-    Returns the new remaining credit, or None on failure (caller treats
-    that as "unknown, don't block").
-    """
-    if db is None:
-        return None
-    try:
-        payment_ref = db.collection(COLLECTION_USERS).document(email).collection("payments").document(payment_id)
-        payment_ref.collection("token_log").document().set({
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
-        payment_ref.set({
-            "aggregated_input_tokens": firestore.Increment(input_tokens),
-            "aggregated_output_tokens": firestore.Increment(output_tokens),
-        }, merge=True)
-
-        updated = payment_ref.get().to_dict() or {}
-        remaining = compute_remaining_credit(updated, pricing)
-        if remaining <= 0 and updated.get("status") == "active":
-            payment_ref.set({"status": "closed"}, merge=True)
-            promote_oldest_waiting_payment(db, email, updated.get("model_id", ""))
-        return remaining
-    except Exception:
-        logger.exception("log_token_usage failed for %s/%s", email, payment_id)
-        return None
 
 
 # ─── Single wallet (model-independent balance) ─────────────────────────────────

@@ -253,29 +253,19 @@ class VerifyPaymentRequest(BaseModel):
 
 class PaymentRecord(BaseModel):
     id: str | None = None
-    model_id: str = ""      # legacy per-model payments only; wallet top-ups leave this blank
+    migrated_to_wallet: bool = False   # paid before the single wallet; unspent credit was moved into it
     amount_paid_usd: float
     service_charge_pct: float = 0.0
     service_charge_usd: float = 0.0
     gst_pct: float
     gst_amount_usd: float
     total_charged_usd: float
-    input_token_limit_granted: float = 0.0
-    output_token_limit_granted: float = 0.0
     amount_paid_inr: float = 0.0        # top-ups since the move to rupees record these; older
     service_charge_inr: float = 0.0     # payments only have the US$ fields above, which the
     gst_amount_inr: float = 0.0         # page converts at the current rate for display
     total_charged_inr: float = 0.0
     created_at: str
-    status: str = "active"  # "scheduled" | "wait" | "active" | "closed" — see firebase_client.py's
-                            # promotion logic for the full lifecycle. Exactly one "active" payment
-                            # per (user, model) at a time.
-    aggregated_input_tokens: float = 0.0   # entire token log's running sum, kept on the payment doc for fast reads
-    aggregated_output_tokens: float = 0.0
-    effective_date: str | None = None  # only set for scheduled free-token grants — the date this
-                                        # entry becomes eligible to join the wait/active queue
-    is_free_grant: bool = False  # distinguishes a free-token grant from a real payment —
-                                  # drives "Remaining Free Credit" vs "Remaining Paid Credit" in the UI
+    status: str = "credited"  # "credited" for wallet top-ups; "closed" for payments from before the wallet
 
 
 class WalletBalance(BaseModel):

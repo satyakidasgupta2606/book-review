@@ -1,0 +1,98 @@
+[
+  {
+    "_id": "Kathamrita_volume-1_pdf",
+    "_path": "book_reviews/Kathamrita_volume-1_pdf",
+    "comment": "",
+    "title": "Kathamrita Vol 1",
+    "date": "1903",
+    "file_name": "Kathamrita volume-1.pdf",
+    "author": "Srima"
+  },
+  {
+    "_id": "Manu_Smriti_English_Verses_docx",
+    "_path": "book_reviews/Manu_Smriti_English_Verses_docx",
+    "comment": "Extracted English text from the book",
+    "date": "1000 BC",
+    "chunk_count": 2530,
+    "faiss_index": "FAISS/Manu_Smriti_English_Verses",
+    "embedded_at": "2026-08-29T14:42:13.439090+00:00",
+    "min_tokens_in_paragraph": 4,
+    "category": "Theology",
+    "avg_tokens_per_paragraph": 43.3,
+    "max_tokens_in_paragraph": 102,
+    "file_name": "Manu_Smriti_English_Verses.docx",
+    "title": "Manusmriti English",
+    "author": "Manu",
+    "total_paragraphs": 2532
+  },
+  {
+    "_id": "Theoretical_Physics_6_Quantum_Mechanics_-_Basics_-_Nolting_&&&_pdf",
+    "_path": "book_reviews/Theoretical_Physics_6_Quantum_Mechanics_-_Basics_-_Nolting_&&&_pdf",
+    "comment": "Springer",
+    "date": "2017",
+    "chunk_count": 1095,
+    "faiss_index": "FAISS/Theoretical Physics 6 Quantum Mechanics - Basics - Nolting &&&",
+    "embedded_at": "2026-11-20T06:02:58.569296+00:00",
+    "category": "Physics",
+    "title": "Theoretical Physics 6 Quantum Mechanics - Basics",
+    "file_name": "Theoretical Physics 6 Quantum Mechanics - Basics - Nolting &&&.pdf",
+    "author": "Wolfgang Nolting",
+    "chapters": [
+      {
+        "start_pos": 22142,
+        "name": "Inductive Reasons for the Wave Mechanics"
+      },
+      {
+        "start_pos": 165238,
+        "name": "Schrödinger Equation"
+      },
+      {
+        "start_pos": 253747,
+        "name": "Fundamentals of Quantum Mechanics (Dirac-Formalism)"
+      },
+      {
+        "start_pos": 424757,
+        "name": "Simple Model Systems"
+      }
+    ]
+  },
+  {
+    "_id": "bunch_of_thoughts_docx",
+    "_path": "book_reviews/bunch_of_thoughts_docx",
+    "comment": "",
+    "max_tokens_in_paragraph": 498,
+    "chapters": [
+      {
+        "start_pos": 0,
+        "name": "Part One: The Mission"
+      },
+      {
+        "start_pos": 168244,
+        "name": "Part Two: The Nation and Its Problems"
+      },
+      {
+        "start_pos": 418175,
+        "name": "Part Three. The Path To Glory (A) Rousing National Conciousness"
+      },
+      {
+        "start_pos": 726484,
+        "name": "Part Three. The Path To Glory (B) For Social Uplift"
+      },
+      {
+        "start_pos": 794491,
+        "name": "Part Four - Moulding Men"
+      }
+    ],
+    "date": "October 2022",
+    "chunk_count": 1883,
+    "faiss_index": "FAISS/bunch of thoughts",
+    "embedded_at": "2026-09-03T08:11:17.520897+00:00",
+    "min_tokens_in_paragraph": 1,
+    "category": "Theology",
+    "avg_tokens_per_paragraph": 97.0,
+    "title": "Bunch of Thoughts",
+    "file_name": "bunch of thoughts.docx",
+    "author": "Golwlakar",
+    "total_paragraphs": 2167
+  }
+]
