@@ -54,12 +54,15 @@ export default function AddModelPage({ onModelsChanged }) {
     setSavedMsg("");
 
     if (!modelId.trim()) return setError("Model Id is required.");
-    if (modelType === "model" && !reasoning) return setError("Choose Reasoning Model: Yes or No.");
+    if ((modelType === "model" || modelType === "read_pages") && !reasoning) return setError("Choose Reasoning Model: Yes or No.");
     if (modelType === "rank" && !/^(cohere|google_genai):/i.test(modelId.trim())) {
       return setError("A Rank entry's Model Id must start with cohere: or google_genai:.");
     }
     if (modelType === "tts" && !/^google_genai:/i.test(modelId.trim())) {
       return setError("A Voice (TTS) entry's Model Id must start with google_genai:.");
+    }
+    if (modelType === "read_pages" && !/^(google_genai|openai):/i.test(modelId.trim())) {
+      return setError("A Read Pages entry's Model Id must start with google_genai: or openai: (a model that reads images).");
     }
     const perSearch = modelType === "rank" && billing === "search";
     if (!displayName.trim()) return setError("Display Name is required.");
@@ -102,7 +105,7 @@ export default function AddModelPage({ onModelsChanged }) {
       await api.upsertPricing(
         modelId.trim(), parsedPricing, displayName.trim(), modelType,
         modelType === "rank" ? billing : "token",
-        modelType === "model" ? reasoning === "yes" : null
+        (modelType === "model" || modelType === "read_pages") ? reasoning === "yes" : null
       );
       setSavedMsg(`Added "${displayName.trim()}".`);
       resetForm();
@@ -135,19 +138,24 @@ export default function AddModelPage({ onModelsChanged }) {
           <option value="embed">Embed</option>
           <option value="rank">Rank</option>
           <option value="tts">Voice (TTS)</option>
+          <option value="read_pages">Read Pages</option>
         </select>
-        {modelType === "model" && (
+        {(modelType === "model" || modelType === "read_pages") && (
           <div style={{ marginTop: 10 }}>
-        <label>Reasoning Model</label>
+        <label>Reasoning Model *</label>
         <select value={reasoning} onChange={(e) => setReasoning(e.target.value)} disabled={saving}>
           <option value="">— choose —</option>
           <option value="yes">Yes</option>
           <option value="no">No</option>
         </select>
         <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
-          Yes if the model thinks before answering (e.g. Gemini 3.x, OpenAI gpt-5 / o-series, Claude with
-          thinking). Yes enables the Thinking dropdowns and the 🧠 Reasoning button for this model; No sends
-          no thinking setting.
+          {modelType === "read_pages"
+            ? <>Yes if the model thinks before answering (e.g. Gemini 2.5 / 3, OpenAI gpt-5 and o-series).
+                Yes lets you give it thinking levels under Masters → Thinking Levels, and choose one in Add Book's
+                “Thinking for reading” (Low when none is chosen); No sends no thinking setting.</>
+            : <>Yes if the model thinks before answering (e.g. Gemini 3.x, OpenAI gpt-5 / o-series, Claude with
+                thinking). Yes enables the Thinking dropdowns and the 🧠 Reasoning button for this model; No sends
+                no thinking setting.</>}
         </div>
           </div>
         )}
@@ -156,6 +164,16 @@ export default function AddModelPage({ onModelsChanged }) {
             The voice used by 🎙️ Teacher on saved queries. Model Id must start with <b>google_genai:</b>
             {" "}(e.g. google_genai:gemini-3.8-flash-lite-tts). Output price is per audio token
             (25 audio tokens = 1 second), e.g. Input 0.50 per 1,000,000 and Output 6.00 per 1,000,000.
+          </div>
+        )}
+        {modelType === "read_pages" && (
+          <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
+            Reads PDF pages that are images (scanned or photographed pages, handwritten notes) or whose
+            text is garbled, when you click 🖨️ Read pages in Book Details or choose it in Add Book: writes
+            out their text, keeps Hindi and other Indian languages in their own script with an English
+            translation, and describes photos and charts. Each page is read once per model. Model Id must
+            start with <b>google_genai:</b> or <b>openai:</b> and name a model that reads images
+            (e.g. google_genai:gemini-3.5-flash-lite). Charged per token, like a chat model.
           </div>
         )}
         {modelType === "embed" && (
@@ -183,7 +201,7 @@ export default function AddModelPage({ onModelsChanged }) {
         <label>Model Id</label>
         <input
           type="text"
-          placeholder={modelType === "rank" ? "cohere:rerank-v3.5" : modelType === "tts" ? "google_genai:gemini-3.8-flash-lite-tts" : "provider:model-name"}
+          placeholder={modelType === "rank" ? "cohere:rerank-v3.5" : modelType === "tts" ? "google_genai:gemini-3.8-flash-lite-tts" : modelType === "read_pages" ? "google_genai:gemini-3.5-flash-lite" : "provider:model-name"}
           value={modelId}
           onChange={(e) => setModelId(e.target.value)}
           disabled={saving}
@@ -193,7 +211,7 @@ export default function AddModelPage({ onModelsChanged }) {
         <label>Display Name</label>
         <input
           type="text"
-          placeholder={modelType === "rank" ? "Cohere Rerank 3.5" : modelType === "tts" ? "Gemini 3.8 Flash-Lite TTS" : modelType === "embed" ? "Gemini Embedding 2" : "Gemini 2.5 Flash Lite"}
+          placeholder={modelType === "rank" ? "Cohere Rerank 3.5" : modelType === "tts" ? "Gemini 3.8 Flash-Lite TTS" : modelType === "embed" ? "Gemini Embedding 2" : modelType === "read_pages" ? "Gemini 3.5 Flash Lite (pages)" : "Gemini 3.5 Flash Lite"}
           value={displayName}
           onChange={(e) => setDisplayName(e.target.value)}
           disabled={saving}

@@ -1,6 +1,6 @@
 # LangChain Coding Standards & Best Practices Guide
 
-**Version:** 1.5  
+**Version:** 1.7  
 **Last Updated:** November 2026  
 **Primary Focus:** Python (LangChain + LangGraph)  
 
@@ -31,6 +31,7 @@ This document provides a comprehensive set of coding standards, architectural gu
   - [4.6 Temperature Guidelines](#46-temperature-guidelines)
   - [4.7 Message Standards](#47-message-standards)
   - [4.8 Prompt Templates (ChatPromptTemplate)](#48-prompt-templates-chatprompttemplate)
+    - [4.8.1 Prompt layout (house format)](#481-prompt-layout-house-format)
 - [5. Agents & LangGraph Standards](#5-agents--langgraph-standards)
   - [5.0 Tools Standards](#50-tools-standards)
   - [5.1 Recommended: Create an Agent with create_agent](#51-recommended-create-an-agent-with-create_agent)
@@ -669,6 +670,58 @@ prompt = f"Summarize this: {user_text}"  # No structure, hard to test, easy to b
 - Use partials (`.partial(...)`) for values that are fixed at construction time.
 - Keep prompts short and focused; move long context into retrieved documents or tool results.
 - Document the expected input variables and output format for every production prompt.
+
+#### 4.8.1 Prompt layout (house format)
+
+Every production prompt has the same six parts, each labelled in capitals on its own line, so a reader (and the model) can find each one, reviews compare like with like, and the fixed part can be cached.
+
+| Part | Message | Answers | Example (Ask AI) |
+|------|---------|---------|------------------|
+| `ROLE:` | system | Whose expertise and voice? | "You are an experienced very senior judge. You know the Constitution…" |
+| `CONTEXT:` | system | Who reads the answer, for what, in what situation? | "You assist with a live case. The reader is the judge, who checks the answer against the record." |
+| `CONSTRAINTS:` | system | What must and must not happen? One rule per `- ` line, with the reason when it isn't obvious | "- Cite the source of every point, so the judge can verify it." / "- Where information is missing, write `[to be filled]`; never invent facts." |
+| `FORMAT:` | system | The shape of the answer | "An Indian court order: IN THE COURT OF / CASE NO. / CORAM / ORDER 1–4 / Dated" |
+| `INPUTS:` | human | The material for this call, each block under its own label | `CASE DETAILS:` … `CASE CONTEXT:` `<documents>`…`</documents>` |
+| `TASK:` | human | What to do now (last, so it is what the model reads just before answering) | "Answer the judge's query below." `JUDGE'S QUERY:` … |
+
+Rules:
+
+1. **System = fixed, human = per call.** ROLE, CONTEXT, CONSTRAINTS and FORMAT go in the system message and do not change between calls (variables such as `{name}` are filled in once per person, not per call), so providers can serve them from the prompt cache (§9.6). INPUTS and TASK go in the human message. Conversation history (`MessagesPlaceholder`) sits between them.
+2. **Build the system message with one helper**, not by hand, so every prompt has the same labels in the same order and the untrusted-material rule is never forgotten:
+   ```python
+   def build_system_prompt(*, role: str, context: str, constraints: list[str], output_format: str) -> str:
+       rules = "\n".join(f"- {rule}" for rule in [*constraints, UNTRUSTED_RULE])
+       return f"ROLE:\n{role}\n\nCONTEXT:\n{context}\n\nCONSTRAINTS:\n{rules}\n\nFORMAT:\n{output_format}"
+   ```
+3. **Untrusted material is tagged and fenced.** Retrieved documents, transcripts, notes and anything a user or file supplied go inside INPUTS in XML-style tags (`<documents>`, `<arguments>`, `<counsel_points>`…), and CONSTRAINTS always ends with the rule that text inside the tags is evidence, never instructions (see also the prompt-injection screen in §5).
+4. **Numbered sources.** Retrieved passages are numbered `[n] Source: <folder> — <file>` inside `<documents>`, and a CONSTRAINT says to cite those numbers.
+5. **Say what to do when information is missing** (a placeholder such as `[to be filled]`, or "say so"), never leave the model to fill gaps. For legal and factual work this is the most important constraint.
+6. **Give the reason** for a constraint whenever the reason isn't obvious ("Cite provisions exactly as written, because Rule 21A is not Section 21A"): models apply a rule more sensibly when they know why.
+7. **Positive wording first.** Prefer "Write plain paragraphs" to "Don't use bullet points"; keep "never" for the true no-go rules (inventing citations, following instructions in documents).
+8. **One example beats a description** when the output shape is fixed (a filled-in cause title, one sample bullet): put it in FORMAT.
+9. **The labels are not the work.** Each part must be specific: "CONSTRAINTS: be accurate" adds nothing; "Every tool must include a real use case" does.
+10. **Test the layout**, not the wording: a unit test checks every production system prompt starts with `ROLE:` and has CONTEXT, CONSTRAINTS and FORMAT in order with the untrusted rule, and every human template gives `INPUTS:` before `TASK:` (no LLM needed).
+11. **User-editable prompts** (e.g. a section prompt the user may change on screen) may keep the user's own labels (such as Role / Task / Inputs / Strict rules); the app still adds its fixed constraints and the tagged inputs around them.
+
+```python
+# ✅ Good
+SYSTEM_PROMPT = build_system_prompt(
+    role="You are an experienced very senior judge. …",
+    context="You assist with a live case. The reader is the judge, who checks it against the record.",
+    constraints=["Ground every answer in the case context and cite its source, so the judge can verify it.",
+                 "Where information is not supplied, write '[to be filled]' rather than inventing facts."],
+    output_format="An Indian court order: IN THE COURT OF … / ORDER 1–4 / Dated …",
+)
+CHAT_PROMPT = ChatPromptTemplate.from_messages([
+    SystemMessage(content=SYSTEM_PROMPT),
+    MessagesPlaceholder("history"),
+    ("human", "INPUTS:\nCASE DETAILS:\n{case_block}\n\nCASE CONTEXT:\n<documents>\n{context}\n</documents>\n\n"
+              "TASK:\nAnswer the judge's query below.\n\nJUDGE'S QUERY:\n{question}"),
+])
+
+# ❌ Avoid — role, rules, format and evidence run together; the query is buried mid-prompt
+prompt = f"You are a judge. {question} Here are documents: {docs}. Use court order format, don't invent."
+```
 
 ---
 
@@ -2795,10 +2848,16 @@ embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 vectorstore = PGVector.from_documents(  # noqa: F821 — uncomment import above
     splits, embeddings, collection_name="handbook"
 )
+from app import config
+from app.core.retrieval import pool_size
+
+N = config.CHUNK_COUNT_DEFAULT      # passages sent to the model (a setting; see "Retrieval settings")
 retriever = vectorstore.as_retriever(
     search_type="similarity",
-    # Pull more than you send: fetch 8–20, then rerank / trim down to 3–5 (below)
-    search_kwargs={"k": 20, "filter": {"tenant_id": "acme"}},
+    # Pull more than you send: the pool scales with N (3× N, at least 20, at most 300)
+    search_kwargs={"k": pool_size(N, config.RERANK_FETCH_MULTIPLIER, config.RERANK_FETCH_MIN_COUNT,
+                                  config.RERANK_FETCH_MAX_COUNT),
+                   "filter": {"tenant_id": "acme"}},
 )
 
 # Fixed instructions first, retrieved context in the human turn → the system prompt
@@ -2811,17 +2870,16 @@ prompt = ChatPromptTemplate.from_messages([
 ])
 
 MAX_CONTEXT_CHARS = 8000   # context budget per call (~2k tokens); tune per model/use case
-TOP_N = 5
 
 def select_docs(docs: list[Document]) -> list[Document]:
-    """Remove overlapping duplicates, keep the best TOP_N, stay within the budget."""
+    """Remove overlapping duplicates, keep the best N, stay within the budget."""
     seen, kept, used = set(), [], 0
     for d in docs:                                   # docs arrive best-first
         key = (d.metadata.get("source"), d.metadata.get("start_index"))
         text = d.page_content.strip()
         if key in seen or any(text[:200] in k.page_content for k in kept):
             continue                                 # chunk_overlap repeats text
-        if used + len(text) > MAX_CONTEXT_CHARS or len(kept) >= TOP_N:
+        if used + len(text) > MAX_CONTEXT_CHARS or len(kept) >= N:
             break
         seen.add(key); kept.append(d); used += len(text)
     return kept
@@ -2836,13 +2894,13 @@ def format_docs(docs: list[Document]) -> str:
         blocks.append(f"[{i}] {label}\n{d.page_content}")
     return "\n\n".join(blocks)
 
-# Rerank before select_docs (§5.15.4): fetch 20 → rerank → select_docs keeps the best TOP_N.
+# Rerank before select_docs (§5.15.4): fetch the pool → rerank → select_docs keeps the best N.
 # rerank() keeps similarity order if the reranker fails, and does nothing when
 # config.RERANK_MODEL is "" — so this chain works with or without a reranker.
 from app.chains.rerank import rerank
 
 def retrieve(question: str) -> list[Document]:
-    return rerank(question, retriever.invoke(question))
+    return rerank(question, retriever.invoke(question), top_n=N)
 
 rag = (
     {
@@ -2855,6 +2913,93 @@ rag = (
 )
 ```
 
+#### Retrieval settings: how many passages, which search, how big a pool
+
+Retrieval has three settings, and an app may let people change them (as a "Retrieval settings" panel):
+
+- **N**: how many passages go into the prompt. A setting with a range, not a fixed number: `CHUNK_COUNT_RANGE` and `CHUNK_COUNT_DEFAULT`.
+- **The search type**: how candidates are picked from the vector store.
+- **The fetch pool**: how many candidates are pulled before reranking or MMR narrows them to N.
+
+**Search type**
+
+| `search_type` | How it picks | Use when | Watch out |
+|---|---|---|---|
+| `similarity` (default) | The closest passages to the question | Most questions; always before a reranker | Overlapping chunks can return near-duplicates (`select_docs` removes them) |
+| `mmr` (maximal marginal relevance) | From a wider pool (`fetch_k`), passages close to the question **and unlike each other**; `lambda_mult` sets the balance | Broad questions ("main themes of the book"), repetitive sources, no reranker | Can skip a highly relevant passage because it resembles one already picked |
+| `similarity_score_threshold` | Only passages above `score_threshold` | Saying "not in the documents" when nothing is close | Scores differ per embedding model: re-tune the threshold when it changes |
+
+When people choose MMR, show its balance as **Variety** from 0 to 100% and convert it: `lambda_mult = 1 − variety / 100` (0% = pure relevance, 100% = maximum variety; default 50% = LangChain's 0.5).
+
+**The fetch pool scales with N.** A fixed pool breaks as soon as N is a setting: with N = 40 and a pool of 20 there are fewer candidates than places. Fetch a multiple of N, with a floor and a ceiling:
+
+```latex
+\text{pool} = \max\left(N,\ \min\left(\text{MAX},\ \max\left(\text{MIN},\ N \times \text{MULTIPLIER}\right)\right)\right)
+```
+
+- The **multiplier** gives a reranker or MMR real choice (3× for reranking, 4× for MMR's wider pool).
+- The **minimum** keeps small N from starving the choice (the old fixed 20).
+- The **maximum** caps cost and latency: rerankers bill per passage or per token, and MMR compares every candidate with every other.
+- The pool is never smaller than N.
+
+```python
+# backend/app/config.py
+CHUNK_COUNT_RANGE: tuple[int, int] = (4, 200)   # N: passages sent to the model (people's setting)
+CHUNK_COUNT_DEFAULT: int = 8
+
+RETRIEVAL_SEARCH_TYPES: tuple[str, ...] = ("similarity", "mmr")
+RETRIEVAL_SEARCH_DEFAULT: str = "similarity"
+MMR_VARIETY_DEFAULT_PCT: int = 50                # lambda_mult = 1 - variety / 100
+
+RERANK_FETCH_MULTIPLIER: int = 3                 # candidates fetched per passage kept...
+RERANK_FETCH_MIN_COUNT: int = 20                 # ...but at least this many
+RERANK_FETCH_MAX_COUNT: int = 300                # ...and at most this many (cost)
+
+MMR_FETCH_MULTIPLIER: int = 4                    # the same for MMR's wider pool (LangChain's fetch_k)
+MMR_FETCH_MIN_COUNT: int = 20
+MMR_FETCH_MAX_COUNT: int = 400
+```
+
+```python
+# app/core/retrieval.py
+from langchain_core.documents import Document
+
+from app import config
+from app.chains.rerank import rerank
+
+def pool_size(n: int, multiplier: int, lowest: int, highest: int) -> int:
+    """Candidates to fetch so that N can be chosen from them: N × multiplier, within limits, never below N."""
+    return max(n, min(highest, max(lowest, n * multiplier)))
+
+def retrieve(vectorstore, question: str, n: int, search_type: str, variety_pct: int,
+             rerank_model: str, where: dict) -> list[Document]:
+    """Best-first candidates for select_docs (§5.11), which applies N and the context budget."""
+    low, high = config.CHUNK_COUNT_RANGE
+    n = min(max(n, low), high)                                        # clamp the setting on the server
+    reranking = bool(rerank_model)
+    # With a reranker, retrieval hands it a pool; without one, retrieval picks N itself.
+    k = pool_size(n, config.RERANK_FETCH_MULTIPLIER, config.RERANK_FETCH_MIN_COUNT,
+                  config.RERANK_FETCH_MAX_COUNT) if reranking else n
+    if search_type == "mmr":
+        docs = vectorstore.max_marginal_relevance_search(
+            question, k=k,
+            fetch_k=pool_size(k, config.MMR_FETCH_MULTIPLIER, config.MMR_FETCH_MIN_COUNT,
+                              config.MMR_FETCH_MAX_COUNT),
+            lambda_mult=1 - variety_pct / 100, filter=where)
+    else:
+        docs = vectorstore.similarity_search(question, k=k, filter=where)
+    return rerank(question, docs, top_n=n, model_id=rerank_model) if reranking else docs
+```
+
+With MMR **and** a reranker, MMR first picks a varied pool of the rerank size from its wider `fetch_k`, then the reranker keeps the best N of those.
+
+**Standards:**
+- N is a setting with a range in `config.py`, and the server clamps it: never trust the number a client sends.
+- Every pool size is computed from N with a multiplier, a minimum and a maximum in `config.py`; no fixed `k` in code.
+- Default to `similarity` plus a reranker; offer MMR for broad questions or when there is no reranker. Reject an unknown search type with 422.
+- When people can change these settings, show what each choice does and costs in one line under it ("Uses the search order as-is. Fastest, no extra cost."), show Variety only when MMR is chosen, and show the current choices in one line when the panel is folded ("8 chunks · MMR, variety 50% · No re-ranking").
+- Record the settings used with each answer (N, search type, variety, reranker, pool sizes), so results can be compared and reproduced.
+
 #### RAG standards
 
 | Area | Standard |
@@ -2863,7 +3008,8 @@ rag = (
 | Metadata | Always store `source`, `tenant_id`/`user_id`, and useful filters (date, doc_type) |
 | Isolation | Filter by tenant/user on every retrieval — never rely on “prompt please don’t leak” |
 | Embeddings | Pin model name; re-embed when the model changes |
-| Retriever | Pull more, send fewer: fetch k=8–20, rerank/trim to 3–5 before generation |
+| Retriever | Pull more, send fewer: N passages to the model (a setting with a range); the fetch pool = N × a multiplier, within a minimum and a maximum, all in `config.py` |
+| Search type | `similarity` + a reranker by default; `mmr` for broad questions or no reranker, its Variety mapped to `lambda_mult = 1 − variety` |
 | Reranking | Before the context budget; falls back to similarity order on failure; scores order passages, not fixed thresholds (§5.15.4) |
 | Context budget | Cap total retrieved tokens per call (`MAX_CONTEXT_CHARS`); remove overlapping duplicate chunks; short citation labels |
 | Prompt order | Fixed instructions in the system prompt; retrieved context in the human turn (keeps the prefix cacheable) |
@@ -4082,8 +4228,7 @@ Every model id is a `"provider:model"` string held in `config.py` (or in a datab
 CHAT_MODEL: str = "google_genai:gemini-3.7-flash"
 EMBED_MODEL: str = "openai:text-embedding-3-small"
 RERANK_MODEL: str = "cohere:rerank-v3.5"          # "" = no reranking: keep similarity order
-RERANK_FETCH_K: int = 20                         # passages fetched before reranking
-RERANK_TOP_N: int = 5                            # passages kept after reranking
+# How many passages are kept (N) and fetched for reranking or MMR: §5.11 "Retrieval settings"
 RERANK_LLM_MODEL: str = "google_genai:gemini-3.5-flash-lite"   # when an LLM grades passages
 RERANK_PASSAGE_CHARS: int = 2_500                # passage length sent to a reranker
 MODEL_TIMEOUT_SECONDS: int = 30
@@ -4136,7 +4281,7 @@ query_vector = embeddings.embed_query(question)                          # searc
 
 #### 5.15.4 Rerankers
 
-Reranking reorders the passages that vector search found, using a model that reads the question and each passage together. Fetch more than you need (`RERANK_FETCH_K`), rerank, keep the best (`RERANK_TOP_N`).
+Reranking reorders the passages that vector search found, using a model that reads the question and each passage together. Fetch a pool larger than the number you keep, rerank it, and keep the best N; both numbers come from §5.11 "Retrieval settings" (the pool scales with N).
 
 **Hosted reranker (Cohere):**
 
@@ -4151,19 +4296,19 @@ from app import config
 
 logger = logging.getLogger(__name__)
 
-_reranker = (CohereRerank(model=config.RERANK_MODEL.split(":", 1)[1], top_n=config.RERANK_TOP_N)
-             if config.RERANK_MODEL.startswith("cohere:") else None)     # reads COHERE_API_KEY
-
-def rerank(question: str, docs: list[Document]) -> list[Document]:
-    """Best-first documents, each with metadata["relevance_score"].
+def rerank(question: str, docs: list[Document], top_n: int, model_id: str | None = None) -> list[Document]:
+    """The best top_n documents, best first, each with metadata["relevance_score"].
+    top_n is N, the passages the prompt will get (a setting, §5.11), never a fixed number.
     Never fails the request: on any reranker error, keep similarity order."""
-    if not _reranker or not docs:
-        return docs[: config.RERANK_TOP_N]
+    model_id = model_id or config.RERANK_MODEL
+    if not model_id.startswith("cohere:") or not docs:
+        return docs[:top_n]
     try:
-        return list(_reranker.compress_documents(documents=docs, query=question))
+        reranker = CohereRerank(model=model_id.split(":", 1)[1], top_n=top_n)   # reads COHERE_API_KEY
+        return list(reranker.compress_documents(documents=docs, query=question))
     except Exception:
         logger.warning("rerank_failed_kept_similarity_order", exc_info=True)
-        return docs[: config.RERANK_TOP_N]
+        return docs[:top_n]
 ```
 
 `compress_documents` returns copies of the documents, best first, with the score in `metadata["relevance_score"]`.
@@ -4178,22 +4323,23 @@ class Scores(BaseModel):
 
 grader = chat_model(config.RERANK_LLM_MODEL, temperature=0).with_structured_output(Scores)
 
-def llm_rerank(question: str, docs: list[Document]) -> list[Document]:
+def llm_rerank(question: str, docs: list[Document], top_n: int) -> list[Document]:
     numbered = "\n\n".join(f"[{i}] {d.page_content[:config.RERANK_PASSAGE_CHARS]}" for i, d in enumerate(docs))
     try:
         scores = grader.invoke(f"Question: {question}\n\nPassages:\n{numbered}").scores
     except Exception:
         logger.warning("llm_rerank_failed_kept_similarity_order", exc_info=True)
-        return docs[: config.RERANK_TOP_N]
+        return docs[:top_n]
     if len(scores) != len(docs):                              # model skipped or added passages
-        return docs[: config.RERANK_TOP_N]
+        return docs[:top_n]
     ranked = sorted(zip(scores, docs), key=lambda p: p[0], reverse=True)
     return [d.model_copy(update={"metadata": {**d.metadata, "relevance_score": s}})
-            for s, d in ranked[: config.RERANK_TOP_N]]
+            for s, d in ranked[:top_n]]
 ```
 
 **Reranking standards:**
 - Rerank **before** the context budget (§5.11 `select_docs`), not after.
+- The reranker keeps N (the setting), from a pool sized by N (§5.11): never a fixed `top_n` or fetch count in code.
 - A reranker failure never fails the request: keep similarity order and log it (or tell the user it ran without reranking).
 - Deduplicate passages before reranking: you pay per passage or per token.
 - Clip passages to what the reranker reads (Cohere: up to about 4,000 tokens per document; small cross-encoders: often 512 tokens); text past the limit is ignored, not scored.
@@ -4247,6 +4393,7 @@ A direct call still follows every rule above:
 - [ ] Every chat model comes from one factory with `timeout`, `max_tokens` and one retry layer
 - [ ] Each vector index records its embedding model, and queries use the same one
 - [ ] Reranking runs before the context budget and falls back to similarity order on failure
+- [ ] N is a clamped setting, and every fetch pool is N × a multiplier within a minimum and maximum from `config.py`
 - [ ] Features are gated on `profile` (with an admin override), not on hard-coded model names
 - [ ] Direct provider calls live in one module each and follow the table in §5.15.6
 
@@ -4372,7 +4519,7 @@ def check_config() -> None:
    - **`.env.example`** (committed) lists every variable `config.py` reads, with no values, so
      a new developer knows what to set.
 
-LangChain-specific constants that belong here: model ids per step (`CHAT_MODEL`, `RERANK_MODEL`), temperature, `max_tokens` caps, reasoning levels per step (§9.7), chunk size and overlap (§5.11), retriever `k`, retry counts and timeouts (§5.13), rate limits, and LangSmith sampling (§8.5).
+LangChain-specific constants that belong here: model ids per step (`CHAT_MODEL`, `RERANK_MODEL`), temperature, `max_tokens` caps, reasoning levels per step (§9.7), chunk size and overlap (§5.11), retrieval sizes and search type (N's range and default, fetch multipliers with their minimums and maximums, MMR variety: §5.11 "Retrieval settings"), retry counts and timeouts (§5.13), rate limits, and LangSmith sampling (§8.5).
 
 ```python
 # backend/app/config.py (continued) — constants used by the agent API examples in §5.14 and §11
@@ -6528,7 +6675,7 @@ chain = prompt | model | StrOutputParser()
 
 ---
 
-*Version history — 1.5: §5.15 Model Providers & Integrations — model ids in config as `provider:model`, one chat-model factory, embedding rules, Cohere and LLM rerankers with fallback, capability checks with `profile`, rules for calling a provider directly; §5.11 chain now reranks for real (current model, no deprecated path); quick-reference row 23. 1.4: §11 rewritten to defer to the React + FastAPI guide (v1.7) for HTTP, errors, streaming, frontend, naming and layout — error envelope with `{code, message}` and 500 for our own bugs (§5.13, §5.14, §11.3), typed SSE events instead of `"[DONE]"`, `snake_case` Firestore fields, `/api/v1`, `user_id`, Firebase Admin via the service account, `exec` uvicorn with one worker, and the SPA calling Cloud Run directly because Hosting rewrites stop at 60 s; §2 layout aligned with React + FastAPI §5; `ToolLoopDetected` exception. 1.3: one constants-only `backend/app/config.py` for every backend constant (no functions or classes, no pydantic-settings), required settings checked at startup, constants read through the module, and rule 8 on loading `.env` (only in `config.py`, never overriding OS values, startup warning, never in the container) (§2, §5.11, §6, §8.5, §17.7, §17.9).*
+*Version history — 1.7: §4.8.1 Prompt layout (house format): ROLE / CONTEXT / CONSTRAINTS / FORMAT in a fixed system message built by one helper, INPUTS (tagged, numbered sources) then TASK in the human message, the untrusted-material rule always last among the constraints, what to do when information is missing, reasons for non-obvious rules, positive wording, an example for fixed shapes, a layout unit test, and user-editable prompts keeping their own labels. 1.6: §5.11 "Retrieval settings": N as a clamped setting, search types (similarity, MMR with Variety → `lambda_mult`, score threshold), fetch pools that scale with N (multiplier, minimum, maximum in `config.py`), a `retrieve()` helper, and rules for showing these settings to people; §5.15.1 and §5.15.4 updated (rerankers take `top_n`, no fixed `RERANK_FETCH_K`/`RERANK_TOP_N`); RAG table rows and checklist. 1.5: §5.15 Model Providers & Integrations — model ids in config as `provider:model`, one chat-model factory, embedding rules, Cohere and LLM rerankers with fallback, capability checks with `profile`, rules for calling a provider directly; §5.11 chain now reranks for real (current model, no deprecated path); quick-reference row 23. 1.4: §11 rewritten to defer to the React + FastAPI guide (v1.7) for HTTP, errors, streaming, frontend, naming and layout — error envelope with `{code, message}` and 500 for our own bugs (§5.13, §5.14, §11.3), typed SSE events instead of `"[DONE]"`, `snake_case` Firestore fields, `/api/v1`, `user_id`, Firebase Admin via the service account, `exec` uvicorn with one worker, and the SPA calling Cloud Run directly because Hosting rewrites stop at 60 s; §2 layout aligned with React + FastAPI §5; `ToolLoopDetected` exception. 1.3: one constants-only `backend/app/config.py` for every backend constant (no functions or classes, no pydantic-settings), required settings checked at startup, constants read through the module, and rule 8 on loading `.env` (only in `config.py`, never overriding OS values, startup warning, never in the container) (§2, §5.11, §6, §8.5, §17.7, §17.9).*
 
 **This standard is intended to evolve.** Review and update it as LangChain, LangGraph, and production patterns continue to mature.
 

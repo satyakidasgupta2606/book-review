@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.config import RETRIEVAL_K, ReviewField
 from app.core import chapter_lesson, query_engine
-from app.core.embedder import embed_query_paced, load_vectorstores
+from app.core.embedder import embed_query_paced, load_vectorstores, vectorstore_load_error
 from app.config import EMBEDDING_MODEL
 from app.core.billing import (MissingPriceError, embedding_cost_usd, get_service_prices,
                               rank_label, require_embed_price, require_rank_price)
@@ -125,7 +125,8 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
         # Only the selected books get deserialized — see embedder.load_vectorstores.
         vectorstores = load_vectorstores(body.books)
         if not vectorstores:
-            raise RuntimeError("None of the selected books are currently indexed.")
+            reasons = "; ".join(f"{b}: {vectorstore_load_error(b) or 'not loaded'}" for b in body.books)
+            raise RuntimeError(f"None of the selected books could be searched. {reasons}")
 
         # Pull the admin-configured Max Token ceiling for this model (if
         # set) so init_chat_model() gets it as the model's own default —

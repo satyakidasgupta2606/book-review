@@ -30,6 +30,7 @@ from app.config import (
     COLLECTION_CATEGORIES,
     COLLECTION_REVIEWS,
     COLLECTION_USERS,
+    REASONING_MODEL_TYPES,
     ReviewField,
 )
 
@@ -365,7 +366,8 @@ def save_chapters(db, file_name: str, chapters: list[dict]) -> bool:
 
 def update_review_meta(db, file_name: str, title: str | None = None, author: str | None = None,
                        date: str | None = None, comment: str | None = None,
-                       category: str | None = None) -> bool:
+                       category: str | None = None, board: str | None = None,
+                       degree: str | None = None, stream: str | None = None) -> bool:
     """Partial update — used by the Book Details tab's inline edit form,
     and by /books/add's upfront metadata save (before embedding starts,
     so an admin's typed-in title/author/date/comment survives a failed
@@ -395,10 +397,43 @@ def update_review_meta(db, file_name: str, title: str | None = None, author: str
             updates[ReviewField.COMMENT] = comment
         if category is not None:
             updates[ReviewField.CATEGORY] = category
+        if board is not None:
+            updates[ReviewField.BOARD] = board
+        if degree is not None:
+            updates[ReviewField.DEGREE] = degree
+        if stream is not None:
+            updates[ReviewField.STREAM] = stream
         db.collection(COLLECTION_REVIEWS).document(_doc_id(file_name)).set(updates, merge=True)
         return True
     except Exception:
         logger.exception("update_review_meta failed for %s", file_name)
+        return False
+
+
+def save_cleaning(db, file_name: str, info: dict) -> bool:
+    """Records a 🖨️ Read pages result on the book (ReviewField.CLEANING)."""
+    if db is None:
+        return False
+    try:
+        db.collection(COLLECTION_REVIEWS).document(_doc_id(file_name)).set(
+            {ReviewField.FILE_NAME: file_name, ReviewField.CLEANING: info}, merge=True)
+        return True
+    except Exception:
+        logger.exception("save_cleaning failed for %s", file_name)
+        return False
+
+
+def clear_embedding_meta(db, file_name: str) -> bool:
+    """The book's index was dropped: clears its chunk count, index path and embedded time."""
+    if db is None:
+        return False
+    try:
+        db.collection(COLLECTION_REVIEWS).document(_doc_id(file_name)).set(
+            {ReviewField.CHUNK_COUNT: None, ReviewField.FAISS_INDEX: None, ReviewField.EMBEDDED_AT: None},
+            merge=True)
+        return True
+    except Exception:
+        logger.exception("clear_embedding_meta failed for %s", file_name)
         return False
 
 
@@ -564,7 +599,7 @@ def set_model_pricing(db, model_id: str, pricing_schedule: list[dict],
             "gst_pct": gst_pct,
             "profit_pct": profit_pct,
             "max_tokens": max_tokens,
-            "reasoning": reasoning if model_type == "model" else None,
+            "reasoning": reasoning if model_type in REASONING_MODEL_TYPES else None,
         })
         return True
     except Exception:
@@ -741,13 +776,13 @@ def record_payment_once(db, email: str, order_id: str, payment: dict) -> bool:
         return False
 
 
-# ─── Category master ────────────────────────────────────────────────────────────
-# One doc per category in COLLECTION_CATEGORIES: {name, created_at}. A book
-# stores the category *name* (ReviewField.CATEGORY), so renaming a category
-# cascades to its books and deleting one that is in use is refused.
+# ─── Subject master (shown as "Subject"; kept as "category" in storage) ─────────────
+# Masters > Subject. Each subject belongs to a Stream (Masters > Stream, LIST_MASTERS["streams"]).
+# A book stores its subject's NAME (ReviewField.CATEGORY), so subject names are unique across
+# all streams; the stream is found through the subject.
 
 class CategoryError(Exception):
-    """Validation problem with a category operation (message is user-facing)."""
+    """Validation problem with a subject operation (message is user-facing)."""
 
 
 def _norm_cat(name: str) -> str:
@@ -755,7 +790,8 @@ def _norm_cat(name: str) -> str:
 
 
 def list_categories(db) -> list[dict]:
-    """[{id, name, book_count}] sorted by name (case-insensitive)."""
+    """[{id, name, stream_id, book_count}] sorted by name (case-insensitive).
+    stream_id is None for a subject saved before subjects had streams."""
     if db is None:
         return []
     try:
@@ -765,7 +801,8 @@ def list_categories(db) -> list[dict]:
             c = (m.to_dict() or {}).get(ReviewField.CATEGORY)
             if c:
                 counts[c] = counts.get(c, 0) + 1
-        out = [{"id": c["id"], "name": c.get("name", ""), "book_count": counts.get(c.get("name", ""), 0)}
+        out = [{"id": c["id"], "name": c.get("name", ""), "stream_id": c.get("stream_id") or None,
+                "book_count": counts.get(c.get("name", ""), 0)}
                for c in cats if c.get("name")]
         out.sort(key=lambda c: c["name"].lower())
         return out
@@ -787,48 +824,68 @@ def _canonical_category(db, name: str) -> str | None:
     return None
 
 
-def create_category(db, name: str) -> dict:
+def _check_stream(db, stream_id: str | None) -> str:
+    from app.core.list_masters import list_items
+
+    stream_id = (stream_id or "").strip()
+    if not stream_id:
+        raise CategoryError("Choose the subject's Stream. Add streams in Masters > Stream.")
+    if not any(i["id"] == stream_id for i in list_items(db, "streams")):
+        raise CategoryError("That Stream no longer exists. Choose another one.")
+    return stream_id
+
+
+def _check_subject_name(name: str) -> str:
     name = _norm_cat(name)
     if not name:
-        raise CategoryError("Category name cannot be empty.")
+        raise CategoryError("Subject name cannot be empty.")
     if len(name) > 80:
-        raise CategoryError("Category name is too long (max 80 characters).")
+        raise CategoryError("Subject name is too long (max 80 characters).")
+    return name
+
+
+def create_category(db, name: str, stream_id: str | None) -> dict:
+    name = _check_subject_name(name)
+    stream_id = _check_stream(db, stream_id)
     if category_exists(db, name):
-        raise CategoryError(f'Category "{name}" already exists.')
+        raise CategoryError(f'Subject "{name}" already exists.')
     ref = db.collection(COLLECTION_CATEGORIES).document()
-    ref.set({"name": name, "created_at": datetime.now(timezone.utc).isoformat()})
-    return {"id": ref.id, "name": name, "book_count": 0}
+    ref.set({"name": name, "stream_id": stream_id, "created_at": datetime.now(timezone.utc).isoformat()})
+    return {"id": ref.id, "name": name, "stream_id": stream_id, "book_count": 0}
 
 
-def rename_category(db, cat_id: str, new_name: str) -> dict:
-    new_name = _norm_cat(new_name)
-    if not new_name:
-        raise CategoryError("Category name cannot be empty.")
-    if len(new_name) > 80:
-        raise CategoryError("Category name is too long (max 80 characters).")
+def rename_category(db, cat_id: str, new_name: str, stream_id: str | None) -> dict:
+    """Renames a subject and/or moves it to another stream. Renaming updates every book that uses it."""
+    new_name = _check_subject_name(new_name)
+    stream_id = _check_stream(db, stream_id)
     cats = list_categories(db)
     cur = next((c for c in cats if c["id"] == cat_id), None)
     if cur is None:
-        raise CategoryError("Category not found.")
+        raise CategoryError("Subject not found.")
     if any(c["id"] != cat_id and c["name"].lower() == new_name.lower() for c in cats):
-        raise CategoryError(f'Category "{new_name}" already exists.')
-    db.collection(COLLECTION_CATEGORIES).document(cat_id).set({"name": new_name}, merge=True)
+        raise CategoryError(f'Subject "{new_name}" already exists.')
+    db.collection(COLLECTION_CATEGORIES).document(cat_id).set({"name": new_name, "stream_id": stream_id}, merge=True)
     if cur["name"] != new_name:
         for m in db.collection(COLLECTION_REVIEWS).stream():
             if (m.to_dict() or {}).get(ReviewField.CATEGORY) == cur["name"]:
                 m.reference.set({ReviewField.CATEGORY: new_name}, merge=True)
-    return {"id": cat_id, "name": new_name, "book_count": cur["book_count"]}
+    return {"id": cat_id, "name": new_name, "stream_id": stream_id, "book_count": cur["book_count"]}
 
 
 def delete_category(db, cat_id: str) -> None:
     cur = next((c for c in list_categories(db) if c["id"] == cat_id), None)
     if cur is None:
-        raise CategoryError("Category not found.")
+        raise CategoryError("Subject not found.")
     if cur["book_count"]:
         raise CategoryError(
             f'Cannot delete "{cur["name"]}" — {cur["book_count"]} book(s) use it. '
-            "Change those books to another category first.")
+            "Change those books to another subject first.")
     db.collection(COLLECTION_CATEGORIES).document(cat_id).delete()
+
+
+def subjects_in_stream(db, stream_id: str) -> list[str]:
+    """Names of the subjects that belong to a stream (a stream in use can't be deleted)."""
+    return [c["name"] for c in list_categories(db) if c.get("stream_id") == stream_id]
 
 
 # ─── Classroom usage records ──────────────────────────────────────────────────────

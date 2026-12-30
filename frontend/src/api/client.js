@@ -78,8 +78,9 @@ export const api = {
   listIndexedBooks: () => request("/books/indexed"),
   searchBooks: (q = "", page = 1, pageSize = 50) =>
     request(`/books/search?q=${encodeURIComponent(q)}&page=${page}&page_size=${pageSize}`),
-  updateBook: (fileName, title, author, date, comment, category) =>
-    request(`/books/${encodeURIComponent(fileName)}`, { method: "PATCH", body: { title, author, date, comment, category } }),
+  // academic: {board, degree, stream} — names from Masters ("" clears one).
+  updateBook: (fileName, title, author, date, comment, category, academic = {}) =>
+    request(`/books/${encodeURIComponent(fileName)}`, { method: "PATCH", body: { title, author, date, comment, category, ...academic } }),
   listCategories: () => request("/categories"),
   // Masters > Thinking Levels — which thinking levels each chat model allows
   listThinkingLevels: () => request("/thinking-levels"),
@@ -88,9 +89,17 @@ export const api = {
     request("/thinking-levels", { method: "PUT", body: { model_id, parameter, levels } }),
   deleteThinkingLevels: (model_id) =>
     request(`/thinking-levels?model_id=${encodeURIComponent(model_id)}`, { method: "DELETE" }),
-  createCategory: (name) => request("/categories", { method: "POST", body: { name } }),
-  renameCategory: (id, name) => request(`/categories/${encodeURIComponent(id)}`, { method: "PUT", body: { name } }),
+  // Masters > Subject (stored as categories); stream_id: the Stream it belongs to.
+  createCategory: (name, stream_id) => request("/categories", { method: "POST", body: { name, stream_id } }),
+  renameCategory: (id, name, stream_id) =>
+    request(`/categories/${encodeURIComponent(id)}`, { method: "PUT", body: { name, stream_id } }),
   deleteCategory: (id) => request(`/categories/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  // Masters > Board/University, Stream, Degree (kind: "boards" | "streams" | "degrees")
+  listMaster: (kind) => request(`/masters/${kind}`),
+  createMasterItem: (kind, name) => request(`/masters/${kind}`, { method: "POST", body: { name } }),
+  renameMasterItem: (kind, id, name) =>
+    request(`/masters/${kind}/${encodeURIComponent(id)}`, { method: "PUT", body: { name } }),
+  deleteMasterItem: (kind, id) => request(`/masters/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" }),
   updateChapters: (fileName, chapters) =>
     request(`/books/${encodeURIComponent(fileName)}/chapters`, { method: "PUT", body: { chapters } }),
   deleteBook: (fileName) =>
@@ -100,12 +109,22 @@ export const api = {
     for (const f of files) form.append("files", f);
     return request("/books/upload", { method: "POST", body: form, isForm: true });
   },
-  analyzeDocxPreupload: (file) => {
+  analyzeFilePreupload: (file) => {
     const form = new FormData();
     form.append("file", file);
-    return request("/books/analyze-docx", { method: "POST", body: form, isForm: true });
+    return request("/books/analyze-file", { method: "POST", body: form, isForm: true });
   },
-  addBook: (file, title, author, date, force = false, chunk_size = null, chunk_overlap = null, chunk_mode = "fixed", comment = "", chapters = [], category = "") => {
+  bookChunkSettings: () => request("/books/chunk-settings"),
+  readPagesPreupload: (file, model_id, confirm = false, thinking = "") => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("model_id", model_id);
+    form.append("confirm", confirm ? "true" : "false");
+    if (thinking) form.append("thinking", thinking);
+    return request("/books/read-pages-preupload", { method: "POST", body: form, isForm: true });
+  },
+  downloadCleanedPdf: (fileName) => request(`/books/${encodeURIComponent(fileName)}/cleaned-pdf`),
+  addBook: (file, title, author, date, force = false, chunk_size = null, chunk_overlap = null, chunk_mode = "fixed", comment = "", chapters = [], category = "", academic = {}) => {
     const form = new FormData();
     form.append("file", file);
     form.append("title", title);
@@ -113,6 +132,9 @@ export const api = {
     form.append("date", date);
     form.append("comment", comment);
     form.append("category", category);
+    form.append("board", academic.board || "");
+    form.append("degree", academic.degree || "");
+    form.append("stream", academic.stream || "");
     form.append("chapters", JSON.stringify(chapters));
     form.append("force", force);
     form.append("chunk_mode", chunk_mode);

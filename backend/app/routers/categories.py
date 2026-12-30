@@ -1,3 +1,5 @@
+"""Masters > Subject (stored as categories; each subject belongs to a Stream)."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -20,7 +22,7 @@ def get_categories(user: dict = Depends(get_current_user)):
 @router.post("", response_model=CategoryItem)
 def add_category(body: CategoryRequest, user: dict = Depends(require_admin)):
     try:
-        return create_category(init_firebase(), body.name)
+        return create_category(init_firebase(), body.name, body.stream_id)
     except CategoryError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
 
@@ -28,7 +30,7 @@ def add_category(body: CategoryRequest, user: dict = Depends(require_admin)):
 @router.put("/{cat_id}", response_model=CategoryItem)
 def update_category(cat_id: str, body: CategoryRequest, user: dict = Depends(require_admin)):
     try:
-        return rename_category(init_firebase(), cat_id, body.name)
+        return rename_category(init_firebase(), cat_id, body.name, body.stream_id)
     except CategoryError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
 

@@ -39,6 +39,14 @@ from app.config import (
     EMBED_RETRY_BASE_DELAY,
     EMBED_TOKENS_PER_MINUTE,
     EMBEDDING_MODEL,
+    INDEX_MIN_LINES,
+    INDEX_PAGE_NUMBER_SHARE,
+    INDEX_SEARCH_LAST_SHARE,
+    INDEX_WINDOW_LINES,
+    REFERENCE_ENTRY_MAX_LINES,
+    REFERENCE_HEADINGS,
+    STRIP_INDEX,
+    STRIP_REFERENCES,
     ReviewField,
 )
 from app.core import storage
@@ -537,14 +545,29 @@ def strip_headers_footers(pages: list[str], margins: list[tuple[str, str] | None
 
 
 def extract_text_from_pdf(pdf_path: str) -> str:
+    """
+    Every page's text layer, then header/footer removal across pages.
+
+    Pages read by a model with 🖨️ Read pages (scanned, handwritten, garbled — see
+    core/page_reader.py) replace their page's text layer BEFORE the header/footer removal, so
+    the existing cleaning still runs over them; such a book's pages are then marked "[Page n]"
+    so passages keep their page number. Books never read this way come out exactly as before.
+    """
     try:
+        from app.core.page_reader import read_pages_text
+
         reader = PdfReader(pdf_path)
         pages, margins = [], []
         for page in reader.pages:
             text, frags = _extract_page_with_positions(page)
             pages.append(text)
             margins.append(_page_margin_text(frags))
+        read = read_pages_text(os.path.basename(pdf_path), len(pages))
+        for i, text in read.items():
+            pages[i], margins[i] = text, None
         pages = strip_headers_footers(pages, margins)
+        if read:
+            return "\n".join(f"[Page {i}]\n{p}" for i, p in enumerate(pages, start=1)).strip()
         return "\n".join(pages).strip()
     except Exception as ex:
         logger.error("Failed to read PDF %s: %s", pdf_path, ex)
@@ -577,12 +600,139 @@ def extract_text_from_docx(docx_path: str) -> str:
 
 
 def extract_text_from_file(file_path: str) -> str:
-    """Dispatches to the right extractor based on file extension — lets
-    the rest of the embedding pipeline (chunking, FAISS, etc.) work
-    identically regardless of whether the source was a PDF or DOCX."""
+    """The book text that is chunked and embedded: extracted with the right extractor for the file
+    type, then with reference lists and the back-of-book index removed (see strip_back_matter).
+    Chapter resolution uses this same text, so chapter positions match the chunks."""
+    return extract_book_text(file_path)[0]
+
+
+def extract_book_text(file_path: str) -> tuple[str, dict]:
+    """(text, removed) — what strip_back_matter took out: {"references", "citations", "index"}."""
     if file_path.lower().endswith(".docx"):
-        return extract_text_from_docx(file_path)
-    return extract_text_from_pdf(file_path)
+        raw = extract_text_from_docx(file_path)
+    else:
+        raw = extract_text_from_pdf(file_path)
+    return strip_back_matter(raw)
+
+
+# "12. Aglietti P, Buzzi R…", "[3] Naranja Jr RJ, …", "Da D." — a number, a surname, initials.
+_REF_ENTRY_START_RE = re.compile(
+    r"^\s*\[?\d{1,3}\]?\.?\s+[A-Z][^\s,.;]+(?:\s+[A-Za-z][^\s,.;]*){0,3}?\s+[A-Z]{1,4}\s*[,.]")
+# A journal-style year: "1996;331:234–7", "2015;4:", "(2003)", "2010."
+_REF_YEAR_RE = re.compile(r"\b(1[89]|20)\d\d\s*[;.:(),]")
+# The last line of a citation: ends in a page range, a page or a year, then a full stop.
+_REF_ENTRY_END_RE = re.compile(r"(\d+\s*[–-]\s*\d+|\d+|\b(1[89]|20)\d\d)\s*\.\s*$")
+# A journal volume/issue/page string — "1998;69(1):", "2010;18(7):939" — found only in citations.
+# Catches the tail of a citation whose first lines landed in another column or page.
+_REF_JOURNAL_RE = re.compile(r"\b(1[89]|20)\d\d\s*;\s*\d+\s*(\(\s*[\w\s]+\))?\s*:")
+_PAGE_REF_END_RE = re.compile(r"\d+(\s*[–-]\s*\d+)?\s*[,.;]?\s*$")
+_SPACED_RE = re.compile(r"(?<=\b\w) (?=\w\b)")
+
+
+def _despace(line: str) -> str:
+    """'1 8 .  D e l g a d o' → '18. Delgado' — some PDFs letter-space justified lines."""
+    return re.sub(r"\s+(?=\.)", "", _SPACED_RE.sub("", line))
+
+
+def _heading_word(line: str) -> str:
+    """A line reduced to lower-case letters and single spaces, for matching "  References  "."""
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z ]", "", line.lower())).strip()
+
+
+def _reference_entry_end(lines: list[str], i: int) -> int | None:
+    """If a numbered citation starts at line i, the index just past its last line; else None."""
+    if not _REF_ENTRY_START_RE.match(_despace(lines[i])):
+        return None
+    entry, j = "", i
+    while j < len(lines) and j - i < REFERENCE_ENTRY_MAX_LINES:
+        if j > i and (_REF_ENTRY_START_RE.match(_despace(lines[j])) or not lines[j].strip()):
+            break
+        entry += " " + lines[j]
+        j += 1
+        if _REF_YEAR_RE.search(entry) and _REF_ENTRY_END_RE.search(lines[j - 1]):
+            break
+    return j if _REF_YEAR_RE.search(entry) else None
+
+
+def _index_start(lines: list[str]) -> int | None:
+    """Line where the back-of-book index begins, or None (see INDEX_* in config.py)."""
+    first = int(len(lines) * (1 - INDEX_SEARCH_LAST_SHARE))
+    non_blank = [i for i in range(first, len(lines)) if lines[i].strip()]
+    if len(non_blank) < INDEX_MIN_LINES:
+        return None
+    hit = [bool(_PAGE_REF_END_RE.search(lines[i])) or len(lines[i].strip()) == 1   # "A", "B" letter heads
+           or " See " in lines[i] for i in non_blank]
+    w = INDEX_WINDOW_LINES
+    start = None
+    for k in range(len(non_blank) - w, -1, -w // 4):            # walk back while windows stay index-like
+        if sum(hit[k:k + w]) < INDEX_PAGE_NUMBER_SHARE * w:
+            break
+        start = k
+    if start is None or len(non_blank) - start < INDEX_MIN_LINES:
+        return None
+    while start < len(non_blank) and not hit[start]:              # begin at the first index line
+        start += 1
+    i = non_blank[start]
+    # Take a heading such as "Index" or a letter head just above it too.
+    while i > first and (not lines[i - 1].strip() or _heading_word(lines[i - 1]) in ("index", "subject index")
+                         or len(lines[i - 1].strip()) == 1):
+        i -= 1
+    return i
+
+
+def strip_back_matter(text: str) -> tuple[str, dict]:
+    """
+    Removes citation lists and the back-of-book index from book text.
+
+    • References: every numbered citation ("12. Aglietti P, Buzzi R, … J Bone Joint Surg Am.
+      2003;85:85–93.") is removed wherever it appears — a two-column page can scatter one chapter's
+      list between paragraphs, so lists are recognised entry by entry, not as one block after a
+      heading. A heading such as "References" alone on its line goes too when citations follow it.
+      Prose stays: an entry must start with a number + surname + initials AND carry a journal-style
+      year, which body sentences and numbered keynotes don't. A stray line holding a journal
+      volume/issue string ("2010;18(7):939–44.") — a citation's tail split off by the layout — goes too.
+    • Index (looked for after the citations are gone, so a final reference list can't pass for it):
+      the closing stretch of the text whose lines mostly end in page numbers (see INDEX_* in
+      config.py); everything from its start to the end of the text is removed.
+    Returns (text, removed) with removed = {"references": chars, "citations": count, "index": chars}.
+    Settings: STRIP_REFERENCES, STRIP_INDEX and the constants above them in config.py.
+    """
+    removed = {"references": 0, "citations": 0, "index": 0}
+    if not text:
+        return text, removed
+    lines = text.split("\n")
+
+    if STRIP_REFERENCES:
+        kept: list[str] = []
+        i = 0
+        while i < len(lines):
+            end = _reference_entry_end(lines, i)
+            if end is not None:
+                removed["references"] += len("\n".join(lines[i:end])) + 1
+                removed["citations"] += 1
+                i = end
+                continue
+            if _REF_JOURNAL_RE.search(lines[i]) and len(lines[i].strip()) <= 120:   # a stray citation tail
+                removed["references"] += len(lines[i]) + 1
+                i += 1
+                continue
+            if _heading_word(lines[i]) in REFERENCE_HEADINGS and "..." not in lines[i]:
+                nxt = next((j for j in range(i + 1, min(i + 4, len(lines))) if lines[j].strip()), None)
+                if nxt is not None and _reference_entry_end(lines, nxt) is not None:
+                    removed["references"] += len(lines[i]) + 1
+                    i += 1
+                    continue
+            kept.append(lines[i])
+            i += 1
+        lines = kept
+
+    if STRIP_INDEX:
+        start = _index_start(lines)
+        if start is not None:
+            removed["index"] = len("\n".join(lines[start:]))
+            lines = lines[:start]
+
+    return "\n".join(lines), removed
 
 
 class ChapterResolutionError(Exception):
@@ -1192,17 +1342,38 @@ def list_indexed_files() -> list[str]:
     return sorted(files)
 
 
-@lru_cache(maxsize=32)
+# Loaded indexes, kept between queries. Only successes are kept: a miss (book not embedded yet,
+# or an index that failed to load) is retried on the next query, so embedding a book or fixing
+# the cause needs no restart. The reason for the last miss of each book is kept for the message.
+_VECTORSTORES: dict[str, FAISS] = {}
+_LOAD_ERRORS: dict[str, str] = {}
+_VECTORSTORES_MAX = 32
+
+
 def load_vectorstore(file_name: str) -> FAISS | None:
+    if file_name in _VECTORSTORES:
+        return _VECTORSTORES[file_name]
     remote_prefix = _faiss_remote_prefix(file_name)
     if not storage.files_exist_under(remote_prefix, ["index.faiss", "index.pkl"]):
+        _LOAD_ERRORS[file_name] = f"not embedded — no index.faiss and index.pkl under {remote_prefix}/"
         return None
     try:
         local_dir = storage.download_dir_to_local(remote_prefix)
-        return FAISS.load_local(local_dir, _get_doc_embeddings(), allow_dangerous_deserialization=True)
+        vs = FAISS.load_local(local_dir, _get_doc_embeddings(), allow_dangerous_deserialization=True)
     except Exception as ex:
         logger.warning("Could not load FAISS index for %s: %s", file_name, ex)
+        _LOAD_ERRORS[file_name] = f"its index under {remote_prefix}/ failed to load: {type(ex).__name__}: {ex}"
         return None
+    if len(_VECTORSTORES) >= _VECTORSTORES_MAX:
+        _VECTORSTORES.pop(next(iter(_VECTORSTORES)))              # drop the oldest
+    _VECTORSTORES[file_name] = vs
+    _LOAD_ERRORS.pop(file_name, None)
+    return vs
+
+
+def vectorstore_load_error(file_name: str) -> str:
+    """Why load_vectorstore last returned None for this book ("" if it didn't)."""
+    return _LOAD_ERRORS.get(file_name, "")
 
 
 def load_vectorstores(file_names: list[str]) -> dict[str, FAISS]:
@@ -1215,7 +1386,19 @@ def load_vectorstores(file_names: list[str]) -> dict[str, FAISS]:
 
 
 def clear_vectorstore_cache() -> None:
-    load_vectorstore.cache_clear()
+    _VECTORSTORES.clear()
+    _LOAD_ERRORS.clear()
+
+
+def drop_index(file_name: str) -> bool:
+    """Removes a book's FAISS index (and any half-done embedding) so it goes back to "not
+    embedded" — used when 🖨️ Read pages changed its text. True if an index existed."""
+    file_name = os.path.basename(file_name)
+    existed = faiss_index_exists(file_name)
+    storage.delete_prefix(_faiss_remote_prefix(file_name))
+    _clear_partial_cache(file_name)
+    clear_vectorstore_cache()
+    return existed
 
 
 def delete_book(file_name: str, db) -> bool:
@@ -1224,8 +1407,7 @@ def delete_book(file_name: str, db) -> bool:
     resumable-embedding checkpoint, and its Firestore metadata. Used by the
     Book Details tab's Delete button.
 
-    lru_cache doesn't support evicting a single key, so this clears the
-    *entire* vectorstore cache rather than just this book's entry — fine in
+    Clears the whole vectorstore cache rather than just this book's entry — fine in
     practice since deletes are infrequent and reloading is cheap.
 
     Returns True if anything was actually found to delete (index or file),
@@ -1238,6 +1420,8 @@ def delete_book(file_name: str, db) -> bool:
 
     storage.delete_prefix(remote_prefix)
     storage.delete_file(pdf_key)
+    from app.core.page_reader import delete_reading
+    delete_reading(file_name)
 
     _clear_partial_cache(file_name)
     clear_vectorstore_cache()

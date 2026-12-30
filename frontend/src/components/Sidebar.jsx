@@ -10,7 +10,7 @@ const inr = (usd, rate) => {
   return `₹${v.toLocaleString("en-IN", { minimumFractionDigits: v >= 0.01 || v === 0 ? 2 : 4, maximumFractionDigits: v >= 0.01 || v === 0 ? 2 : 4 })}`;
 };
 
-export default function Sidebar({ reasoningModel, onReasoningModelChange, nonReasoningModel, onNonReasoningModelChange, modelsVersion, balanceRefreshKey, retrievalK, onRetrievalKChange, maxPassages, onMaxPassagesChange, selectedBookCount, maxTokens, onMaxTokensChange, rerankModel, onRerankModelChange, thinking, onThinkingChange, thinkingLevels = [] }) {
+export default function Sidebar({ model, onModelChange, modelsVersion, balanceRefreshKey, retrievalK, onRetrievalKChange, maxPassages, onMaxPassagesChange, selectedBookCount, maxTokens, onMaxTokensChange, rerankModel, onRerankModelChange, thinking, onThinkingChange, thinkingLevels = [] }) {
   const { user, logout } = useAuth();
   const [tokenUsage, setTokenUsage] = useState(null);
   const [showTokens, setShowTokens] = useState(true);
@@ -29,12 +29,12 @@ export default function Sidebar({ reasoningModel, onReasoningModelChange, nonRea
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelsVersion]);
 
-  const anyModel = reasoningModel || nonReasoningModel;
+  const anyModel = model;
   useEffect(() => {
-    if (anyModel) refreshCredit(anyModel);
+    if (model) refreshCredit(model);
     refreshTokens();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reasoningModel, nonReasoningModel, balanceRefreshKey]);
+  }, [model, balanceRefreshKey]);
 
   async function loadModels() {
     try {
@@ -46,19 +46,8 @@ export default function Sidebar({ reasoningModel, onReasoningModelChange, nonRea
       setModels(rows);
       setRankModels(ranks);
       if (rerankModel !== "none" && !ranks.some((m) => m.model_id === rerankModel && m.available)) onRerankModelChange("none");
-      // Drop a choice that no longer fits its list; with nothing chosen, start with the first
-      // reasoning model (or else the first non-reasoning one).
-      const rList = rows.filter((m) => m.reasoning !== false);
-      const nList = rows.filter((m) => m.reasoning !== true);
-      let r = rList.some((m) => m.model_id === reasoningModel) ? reasoningModel : "";
-      let n = nList.some((m) => m.model_id === nonReasoningModel) ? nonReasoningModel : "";
-      if (!r && !n) {
-        if (rows.some((m) => m.reasoning === true)) r = rows.find((m) => m.reasoning === true).model_id;
-        else if (nList.length) n = nList[0].model_id;
-        else if (rList.length) r = rList[0].model_id;
-      }
-      if (r !== reasoningModel) onReasoningModelChange(r);
-      if (n !== nonReasoningModel) onNonReasoningModelChange(n);
+      // Keep the choice while that model exists; else start with the first one.
+      if (!rows.some((m) => m.model_id === model)) onModelChange(rows.length ? rows[0].model_id : "");
     } catch {
       /* Pricing tab may not be set up yet — LLM selector just stays empty */
     }
@@ -158,67 +147,18 @@ export default function Sidebar({ reasoningModel, onReasoningModelChange, nonRea
       )}
 
       <div className="md-divider" />
+      <label>Model</label>
       {models.length === 0 ? (
-        <>
-          <label>Reasoning Model</label>
-          <div style={{ fontSize: "0.78rem", color: "#7A8FA6" }}>No models configured yet.</div>
-        </>
-      ) : (() => {
-        // Models whose Reasoning Model flag isn't set yet appear in both lists.
-        const label = (m) => (m.display_name || m.model_id) + (m.reasoning == null ? " (not set)" : "");
-        const rList = models.filter((m) => m.reasoning !== false);
-        const nList = models.filter((m) => m.reasoning !== true);
-        const both = reasoningModel && nonReasoningModel;
-        return (
-          <>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <label style={{ margin: 0 }}>Reasoning Model</label>
-                  <span
-                title={"Models marked Reasoning Model = Yes in Masters. They think before answering: better for long, structured work, slower and dearer.\n\nBoth dropdowns chosen: this model writes Whole chapter lessons (every part).\nOnly this one chosen: it does everything: answers, follow-ups, lessons and the follow-up search rewrite.\n\nThe Thinking level below applies to this model."}
-                style={{
-                  display: "inline-flex", alignItems: "center", justifyContent: "center",
-                  width: 15, height: 15, borderRadius: "50%", border: "1px solid #4A5568",
-                  color: "#7A8FA6", fontSize: "0.68rem", cursor: "help", flexShrink: 0,
-                }}
-              >
-                ?
-              </span>
-                </div>
-                <select value={reasoningModel} onChange={(e) => onReasoningModelChange(e.target.value)}>
-                  <option value="">— none —</option>
-                  {rList.map((m) => <option key={m.model_id} value={m.model_id}>{label(m)}</option>)}
-                </select>
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <label style={{ margin: 0 }}>Non Reasoning Model</label>
-                  <span
-                title={"Models marked Reasoning Model = No in Masters. They answer straight away: faster and cheaper.\n\nBoth dropdowns chosen: this model answers your questions and follow-ups, and rewrites follow-up questions into search queries.\nOnly this one chosen: it does everything, including Whole chapter lessons.\n\nRanking passages always uses the model picked in \u201cRank passages with\u201d (Retrieval settings)."}
-                style={{
-                  display: "inline-flex", alignItems: "center", justifyContent: "center",
-                  width: 15, height: 15, borderRadius: "50%", border: "1px solid #4A5568",
-                  color: "#7A8FA6", fontSize: "0.68rem", cursor: "help", flexShrink: 0,
-                }}
-              >
-                ?
-              </span>
-                </div>
-                <select value={nonReasoningModel} onChange={(e) => onNonReasoningModelChange(e.target.value)}>
-                  <option value="">— none —</option>
-                  {nList.map((m) => <option key={m.model_id} value={m.model_id}>{label(m)}</option>)}
-                </select>
-              </div>
-            </div>
-            <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 4 }}>
-              {!anyModel ? "Choose at least one model."
-                : both ? "Lessons → reasoning model · questions, follow-ups & rewrite → non-reasoning model."
-                : `Everything uses the ${reasoningModel ? "reasoning" : "non-reasoning"} model.`}
-            </div>
-          </>
-        );
-      })()}
+        <div style={{ fontSize: "0.78rem", color: "#7A8FA6" }}>No models configured yet.</div>
+      ) : (
+        <select value={model} onChange={(e) => onModelChange(e.target.value)}>
+          {models.map((m) => (
+            <option key={m.model_id} value={m.model_id}>
+              {(m.display_name || m.model_id) + (m.reasoning === true ? " · reasoning" : "")}
+            </option>
+          ))}
+        </select>
+      )}
 
       {(() => {
         const hasLevels = thinkingLevels.length > 0;
@@ -227,7 +167,7 @@ export default function Sidebar({ reasoningModel, onReasoningModelChange, nonRea
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <label style={{ margin: 0 }}>Thinking level</label>
               <span
-                title="How much the model reasons before it answers. Thinking tokens are billed as OUTPUT, so a lower level costs less and answers faster; raise it for hard derivations or multi-step reasoning. Applies to the Reasoning Model (or the only model chosen): its answers and lesson parts. With both models chosen, questions go to the non-reasoning model, which gets no thinking setting. The levels offered come from Masters → Thinking Levels."
+                title={"How much the model reasons before it answers. Thinking tokens are billed as OUTPUT, so a lower level costs less and answers faster; raise it for hard derivations or multi-step reasoning.\n\nAuto: the app picks per task (THINKING_LEVELS in config.py): Low for Whole chapter lessons, the model's own default for questions and follow-ups.\nModel default: send no thinking setting; the provider decides.\nA level: use it for answers and lessons alike.\n\nThe levels come from Masters → Thinking Levels. A model with none there, or marked Reasoning Model = No, has this dropdown switched off."}
                 style={{
                   display: "inline-flex", alignItems: "center", justifyContent: "center",
                   width: 15, height: 15, borderRadius: "50%", border: "1px solid #4A5568",

@@ -20,7 +20,16 @@ COLLECTION_QUERY_ANALYSES = "query_analyses"  # saved Query Review PDFs + their 
 COLLECTION_GROUNDING_CITATIONS = "grounding_citations"  # every URL Google Search grounding retrieved,
                                                         # tagged by admin email + question (see save_grounding_citations)
 COLLECTION_USERS   = "book_review_users"
-COLLECTION_CATEGORIES = "book_categories"  # Masters > Category (admin-managed list of book categories)
+COLLECTION_CATEGORIES = "book_categories"  # Masters > Subject (shown as Subject; each has a stream_id)
+# Masters > Board/University, Stream, Degree: simple admin-managed lists of names
+# (core/list_masters.py). The key is the URL part: /masters/<key>.
+# book_field: the ReviewField where a book keeps the chosen entry's NAME (Add Book, Book Details).
+LIST_MASTERS = {
+    "boards":  {"label": "Board/University", "collection": "master_boards",  "book_field": "board"},
+    "streams": {"label": "Stream",           "collection": "master_streams", "book_field": "stream"},
+    "degrees": {"label": "Degree",           "collection": "master_degrees", "book_field": "degree"},
+}
+LIST_MASTER_NAME_MAX = 80
 COLLECTION_CLASSROOM_SESSIONS = "classroom_sessions"  # one doc per live class: settings + running AI usage totals
 COLLECTION_THINKING_LEVELS = "model_thinking_levels"  # Masters > Thinking Levels: which levels each model allows
 COLLECTION_CLASSROOM_ANSWERS  = "classroom_answers"   # one doc per AI-answered question: tokens + cost (see classroom.py)
@@ -81,7 +90,9 @@ LECTURE_CHUNK_DEFAULT = 1000
 LECTURE_CHUNK_MIN     = 300
 LECTURE_CHUNK_MAX     = 3000
 LECTURE_CHUNK_STEP    = 100
-LECTURE_CHUNK_OVERLAP = 0.15        # overlap between lecture pieces, as a share of the chunk size
+LECTURE_CHUNK_OVERLAP = 0.15        # overlap between lecture chunks, as a share of the chunk size
+LECTURE_SPEECH_CHARS_PER_MINUTE = 850   # speaking rate used to show a chunk as seconds of speech
+EST_CHARS_PER_TOKEN   = 4           # rough characters per token, for cost estimates shown before a run
 
 # ── AI calls ──
 MAX_QUESTIONS_PER_CALL = 8          # bigger rounds are split into several calls
@@ -95,7 +106,10 @@ class ReviewField:
     AUTHOR       = "author"
     DATE         = "date"
     COMMENT      = "comment"
-    CATEGORY     = "category"   # name from the Category master (optional)
+    CATEGORY     = "category"   # the book's Subject: a name from Masters > Subject (optional)
+    BOARD        = "board"      # name from Masters > Board/University (optional)
+    DEGREE       = "degree"     # name from Masters > Degree (optional)
+    STREAM       = "stream"     # name from Masters > Stream (optional); the Subject must belong to it
     CHAPTERS     = "chapters"
     EMBEDDED_AT  = "embedded_at"
     CHUNK_COUNT  = "chunk_count"
@@ -106,11 +120,72 @@ class ReviewField:
     AVG_TOKENS_PER_PARA    = "avg_tokens_per_paragraph"
     MAX_TOKENS_IN_PARA     = "max_tokens_in_paragraph"
     MIN_TOKENS_IN_PARA     = "min_tokens_in_paragraph"
+    # 🖨️ Read pages result (see core/page_reader.py): {"status": "cleaned" | "not_required" |
+    # "partial", "pages_cleaned", "pages_failed", "model_id", "model_name", "characters", "updated_at"}
+    CLEANING               = "cleaning"
 
 
 EMBEDDING_MODEL   = "models/gemini-embedding-2"
 CHUNK_SIZE        = 800
 CHUNK_OVERLAP     = 120
+# Add Book's "Fixed chunk size" sliders. 6,000 characters ≈ 1,500 tokens, well inside the
+# embedding model's per-text input limit; a batch of EMBED_BATCH_SIZE such chunks is ≈ 30,000 tokens.
+BOOK_CHUNK_SIZE_MIN   = 50
+BOOK_CHUNK_SIZE_MAX   = 6000
+BOOK_CHUNK_SIZE_STEP  = 50
+BOOK_CHUNK_OVERLAP_MAX_SHARE = 0.5   # overlap may be at most this share of the chunk size
+
+# ── Model types (Masters → Add Model) ──
+MODEL_TYPES = ("model", "embed", "rank", "tts", "read_pages")
+REASONING_MODEL_TYPES = ("model", "read_pages")   # types that have "Reasoning Model" and Thinking Levels
+READ_PAGES_MODEL_PREFIXES = ("google_genai:", "openai:")   # providers whose models read images
+
+# ── Reading pages with a model (core/page_reader.py, 🖨️ Read pages in Add Book) ──
+# Step 1, the free check: a PDF page is marked "needs reading" when any of these holds.
+READ_PAGES_IMAGE_COVER_SHARE = 0.5   # pictures cover at least this share of the page (scans)
+READ_PAGES_ANNOT_SUBTYPES = ("/Ink", "/FreeText", "/Stamp")   # pen ink, typed notes, stamps added on top
+READ_PAGES_MIN_LETTERS   = 80        # fewer letters than this…
+READ_PAGES_MIN_SHAPES    = 20        # …with pictures or at least this many drawn shapes (handwriting, outlined text)
+READ_PAGES_MIN_LETTER_SHARE = 0.6    # below this share of letters among the characters: garbled text
+READ_PAGES_GARBLE_MIN_CHARS = 40     # the letter-share test needs at least this many characters
+READ_PAGES_VOWELLESS_SHARE  = 0.35   # above this share of Latin "words" without vowels: an old Hindi font (Kruti Dev)
+READ_PAGES_VOWELLESS_MIN_WORDS = 20
+# Step 2, reading the marked pages.
+READ_PAGES_DPI          = 150
+READ_PAGES_CONCURRENCY  = 8          # pages read at once
+READ_PAGES_TRIES        = 2          # tries per page for an ordinary failure
+READ_PAGES_RATE_LIMIT_RETRIES = 6    # extra waits when the provider is busy
+READ_PAGES_RATE_LIMIT_WAIT_S  = (15, 60)   # min and max wait between those tries, in seconds
+READ_PAGES_MAX_OUTPUT_TOKENS  = 8192
+# Cost estimate shown before reading (the charge is the real token count): an A4/Letter page at
+# 150 dpi is about 1,500 image tokens plus the instructions; a dense page about 1,000 tokens out.
+READ_PAGES_EST_INPUT_TOKENS_PER_PAGE  = 1900
+READ_PAGES_EST_OUTPUT_TOKENS_PER_PAGE = 1000
+# Where the reading's progress, result and cleaned PDF are kept (storage keys; not under books/,
+# which lists the books themselves).
+READ_PAGES_STORAGE_PREFIX = "cleaned"
+# The cleaned PDF's text pages. Fonts under FONT_DIR, tried in order; fpdf2's core Helvetica
+# (Latin only) when none is there. Add NotoSansDevanagari-Regular.ttf for Hindi.
+CLEANED_PDF_FONTS = ("NotoSans-Regular.ttf", "NotoSansDevanagari-Regular.ttf", "CustomFont.ttf")
+CLEANED_PDF_FONT_SIZE_PT = 10
+
+# ── Back matter removed from book text before chunking (embedder.strip_back_matter) ──
+# Reference lists and the back-of-book index match search queries poorly ("Smith AB… Clin Orthop
+# 2003;…" or "Patella, 12, 45–48") and crowd real passages out of the results.
+STRIP_REFERENCES = True
+STRIP_INDEX      = True
+# A heading line made of one of these words alone is removed along with the list under it.
+REFERENCE_HEADINGS = ("references", "bibliography", "literature", "literature cited", "works cited",
+                      "further reading", "suggested reading", "selected references", "selected reading")
+REFERENCE_ENTRY_MAX_LINES = 6       # a numbered citation runs at most this many lines
+# The back-of-book index = the closing stretch of the text where, in every window of
+# INDEX_WINDOW_LINES non-blank lines, at least INDEX_PAGE_NUMBER_SHARE end in a page number
+# ("Patella, 12, 45–48"). Searched only in the last INDEX_SEARCH_LAST_SHARE of the text, and removed
+# only when it is at least INDEX_MIN_LINES lines long.
+INDEX_SEARCH_LAST_SHARE = 0.2
+INDEX_WINDOW_LINES      = 40
+INDEX_PAGE_NUMBER_SHARE = 0.5
+INDEX_MIN_LINES         = 80
 RETRIEVAL_K       = 3
 # Optional relevance cutoff on top of RETRIEVAL_K — without this, FAISS
 # always pads out to exactly k results by pulling in progressively
@@ -314,4 +389,5 @@ THINKING_LEVELS = {
     "rerank":    "low",   # Gemini scoring passages for relevance
     "rewrite":   "low",   # turning a follow-up question into a standalone search query
     "query":     None,    # normal Query Reviews answers — model default
+    "read_pages": "low",  # 🖨️ Read pages, when no level is chosen in Add Book (copying a page out)
 }

@@ -1,51 +1,68 @@
 import { useEffect, useRef, useState } from "react";
 import { api, pollJob } from "../api/client";
+import { AcademicRow, SubjectSelect } from "../components/StreamSubjectPicker";
+import { ReadPagesButton, ReadPagesStatus, useReadPages, useReadPagesModels } from "../components/ReadPagesPanel";
 
 export default function AddBookPage({ onBooksChanged }) {
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
   const [date, setDate] = useState("");
   const [comment, setComment] = useState("");
-  const [category, setCategory] = useState("");
-  const [categories, setCategories] = useState([]);
+  const [category, setCategory] = useState("");   // the Subject
+  const [board, setBoard] = useState("");
+  const [degree, setDegree] = useState("");
+  const [stream, setStream] = useState("");
   const [chapters, setChapters] = useState([""]);
   const [chapterError, setChapterError] = useState(null);  // {message, chapter_name, occurrences} | null
   const [file, setFile] = useState(null);
   const [forceReembed, setForceReembed] = useState(false);
   const [chunkMode, setChunkMode] = useState("fixed");
-  const [chunkSize, setChunkSize] = useState(800);
-  const [chunkOverlap, setChunkOverlap] = useState(Math.round(800 / 6));
+  // 🖨️ Read pages: the model that reads scanned/handwritten pages of the picked PDF before it is added.
+  const [readPagesModel, setReadPagesModel] = useState("");
+  const [readThinking, setReadThinking] = useState("");      // "" = the default level (Low)
+  const readPagesModels = useReadPagesModels();
+  const readModel = (readPagesModels || []).find((m) => m.model_id === readPagesModel);
+  const readPages = useReadPages(file, readPagesModel, readThinking);
+  // Slider limits and default come from config.py (GET /books/chunk-settings).
+  const [chunkCfg, setChunkCfg] = useState(null);
+  const [chunkSize, setChunkSize] = useState(null);
+  const [chunkOverlap, setChunkOverlap] = useState(null);
   // Whether the admin has directly touched the Overlap slider — until they
   // do, it should keep tracking "1/6th of chunk size" as Chunk Size moves,
   // not just clamp downward when it would exceed the 50% ceiling. Once
   // they've manually set a specific value, moving Chunk Size again should
   // respect that choice (clamp only), not silently override it.
   const [overlapManuallySet, setOverlapManuallySet] = useState(false);
-  const [docxPreviewStats, setDocxPreviewStats] = useState(null);
-  const [docxPreviewLoading, setDocxPreviewLoading] = useState(false);
-  const [docxPreviewError, setDocxPreviewError] = useState("");
+  // Preview of the picked file: {characters, docx?} — characters of extracted text, plus DOCX paragraph stats.
+  const [filePreview, setFilePreview] = useState(null);
+  const [filePreviewLoading, setFilePreviewLoading] = useState(false);
+  const [filePreviewError, setFilePreviewError] = useState("");
   const [job, setJob] = useState(null);
   const [running, setRunning] = useState(false);
   const [validationMsg, setValidationMsg] = useState("");
   const fileInputRef = useRef(null);
 
   useEffect(() => {
-    api.listCategories().then(setCategories).catch(() => {});
+    api.bookChunkSettings().then((cfg) => {
+      setChunkCfg(cfg);
+      setChunkSize(cfg.default);
+      setChunkOverlap(Math.round(cfg.default / 6));
+    }).catch((ex) => setValidationMsg(`Couldn't load the chunk settings: ${ex.message}`));
   }, []);
 
   async function handleFileChange(e) {
     const picked = e.target.files?.[0] || null;
     setFile(picked);
-    setDocxPreviewStats(null);
-    setDocxPreviewError("");
-    if (!picked || !picked.name.toLowerCase().endsWith(".docx")) return;
-    setDocxPreviewLoading(true);
+    setFilePreview(null);
+    setFilePreviewError("");
+    if (!picked) return;
+    setFilePreviewLoading(true);
     try {
-      setDocxPreviewStats(await api.analyzeDocxPreupload(picked));
+      setFilePreview(await api.analyzeFilePreupload(picked));
     } catch (ex) {
-      setDocxPreviewError(ex.message);
+      setFilePreviewError(ex.message);
     } finally {
-      setDocxPreviewLoading(false);
+      setFilePreviewLoading(false);
     }
   }
 
@@ -63,7 +80,7 @@ export default function AddBookPage({ onBooksChanged }) {
 
   function handleChunkSizeChange(newSize) {
     setChunkSize(newSize);
-    const maxOverlap = Math.floor(newSize * 0.5);
+    const maxOverlap = Math.floor(newSize * chunkCfg.overlap_max_share);
     if (overlapManuallySet) {
       // Respect their explicit choice — only clamp if it's now invalid,
       // never silently recalculate it back to the 1/6th suggestion.
@@ -86,12 +103,17 @@ export default function AddBookPage({ onBooksChanged }) {
     setDate("");
     setComment("");
     setCategory("");
+    setBoard("");
+    setDegree("");
+    setStream("");
     setChapters([""]);
     setChapterError(null);
     setFile(null);
-    setDocxPreviewStats(null);
-    setDocxPreviewError("");
+    setFilePreview(null);
+    setFilePreviewError("");
     setChunkMode("fixed");
+    setReadPagesModel("");
+    setReadThinking("");
     setOverlapManuallySet(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
@@ -112,7 +134,8 @@ export default function AddBookPage({ onBooksChanged }) {
     try {
       const started = await api.addBook(
         file, title.trim(), author.trim(), date.trim(), forceReembed,
-        chunkSize, chunkOverlap, chunkMode, comment.trim(), chapterNames, category
+        chunkSize, chunkOverlap, chunkMode, comment.trim(), chapterNames, category,
+        { board, degree, stream }
       );
       const finished = await pollJob(started.id, setJob);
       setJob(finished);
@@ -142,41 +165,46 @@ export default function AddBookPage({ onBooksChanged }) {
       <p className="section-title">Add a Book Review</p>
 
       <form onSubmit={handleSubmit}>
-        <label>Book Title</label>
-        <input
-          type="text"
-          placeholder="e.g. The Midnight Library"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          disabled={running}
-        />
+        <AcademicRow board={board} degree={degree} stream={stream}
+                     onBoard={setBoard} onDegree={setDegree} onStream={setStream} disabled={running} />
 
         <div style={{ height: 10 }} />
-        <label>Author</label>
-        <input
-          type="text"
-          placeholder="e.g. Matt Haig"
-          value={author}
-          onChange={(e) => setAuthor(e.target.value)}
-          disabled={running}
-        />
+        {/* Title, author and date in one row; they wrap onto separate lines on a narrow screen. */}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 14 }}>
+          <div style={{ flex: "2 1 240px", minWidth: 0 }}>
+            <label>Book Title</label>
+            <input
+              type="text"
+              placeholder="e.g. The Midnight Library"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              disabled={running}
+            />
+          </div>
+          <div style={{ flex: "2 1 220px", minWidth: 0 }}>
+            <label>Author</label>
+            <input
+              type="text"
+              placeholder="e.g. Matt Haig"
+              value={author}
+              onChange={(e) => setAuthor(e.target.value)}
+              disabled={running}
+            />
+          </div>
+          <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+            <label>Date</label>
+            <input
+              type="text"
+              placeholder="e.g. March 3, 2023"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              disabled={running}
+            />
+          </div>
+        </div>
 
         <div style={{ height: 10 }} />
-        <label>Date</label>
-        <input
-          type="text"
-          placeholder="e.g. March 3, 2023"
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-          disabled={running}
-        />
-
-        <div style={{ height: 10 }} />
-        <label>Category (optional)</label>
-        <select value={category} onChange={(e) => setCategory(e.target.value)} disabled={running}>
-          <option value="">— Select —</option>
-          {categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
-        </select>
+        <SubjectSelect stream={stream} value={category} onChange={setCategory} disabled={running} />
 
         <div style={{ height: 10 }} />
         <label>Comment (optional)</label>
@@ -239,26 +267,91 @@ export default function AddBookPage({ onBooksChanged }) {
 
         <div style={{ height: 10 }} />
         <label>Review PDF or DOCX</label>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,.docx"
-          onChange={handleFileChange}
-          disabled={running}
-        />
-
-        {docxPreviewLoading && <div className="spinner" style={{ marginTop: 10 }}>Analyzing DOCX…</div>}
-        {docxPreviewError && <div className="embed-status-error" style={{ marginTop: 10 }}>⚠️ {docxPreviewError}</div>}
-        {docxPreviewStats && !docxPreviewLoading && (
-          <div className="embed-status-ok" style={{ marginTop: 10, fontSize: "0.82rem" }}>
-            📄 <b>{docxPreviewStats.total_paragraphs}</b> paragraphs extracted from this DOCX
-            <br />
-            Estimated tokens per paragraph: avg <b>{docxPreviewStats.avg_tokens_per_paragraph}</b>
-            {" · "}max <b>{docxPreviewStats.max_tokens_in_paragraph}</b>
-            {" · "}min <b>{docxPreviewStats.min_tokens_in_paragraph}</b>
-            <div style={{ fontSize: "0.68rem", color: "#7A8FA6", marginTop: 4 }}>
-              Estimated (~4 characters/token), not an exact count from any specific model's tokenizer.
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx"
+            onChange={handleFileChange}
+            disabled={running || readPages.busy}
+          />
+          <ReadPagesButton file={file} modelId={readPagesModel} reading={readPages.busy}
+                           onClick={() => readPages.run(false)} />
+        </div>
+        {readPagesModels && readPagesModels.length > 0 ? (
+          <div style={{ marginTop: 10 }}>
+            <label style={{ margin: 0 }}>Read pages with</label>
+            <div style={{ display: "grid", gridTemplateColumns: readModel?.reasoning ? "1fr 1fr" : "1fr", gap: 14 }}>
+              <select value={readPagesModel} onChange={(e) => { setReadPagesModel(e.target.value); setReadThinking(""); }}
+                      disabled={running || readPages.busy}>
+                <option value="">— choose a model —</option>
+                {readPagesModels.map((m) => (
+                  <option key={m.model_id} value={m.model_id}>{m.display_name || m.model_id}</option>
+                ))}
+              </select>
+              {readModel?.reasoning && (
+                <select value={readThinking} onChange={(e) => setReadThinking(e.target.value)}
+                        disabled={running || readPages.busy || readModel.levels.length === 0}
+                        aria-label="Thinking for reading">
+                  <option value="">{readModel.levels.length ? "Thinking: Low (default)" : "Thinking: no levels set up"}</option>
+                  {readModel.levels.map((n) => <option key={n} value={n}>Thinking: {n}</option>)}
+                </select>
+              )}
             </div>
+            {readModel?.reasoning && (
+              <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 4 }}>
+                {readModel.levels.length
+                  ? `How much ${readModel.display_name || readModel.model_id} reasons before writing out each page. Thinking uses the same output allowance as the page text, so more thinking leaves less room and a long page may be cut short. Low is the default.`
+                  : "This is a reasoning model with no thinking levels yet: set them in Masters → Thinking Levels, or it reads with the provider's default."}
+              </div>
+            )}
+            <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 4 }}>
+              🖨️ Read pages checks every page of the PDF for free, then shows how many need reading and the
+              cost before reading anything. Scanned or photographed pages, handwritten or stamped notes, and
+              garbled or old-Hindi-font text are written out by this model, charged per page read; only those
+              pages change. Then click ⚡ Add &amp; Embed Book to embed the cleaned text.
+            </div>
+          </div>
+        ) : readPagesModels && (
+          <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 6 }}>
+            🖨️ Read pages needs a Read Pages model: add one in Masters → Add Model (Model Type: Read Pages).
+          </div>
+        )}
+        <ReadPagesStatus file={file} rp={readPages} />
+
+        {filePreviewLoading && <div className="spinner" style={{ marginTop: 10 }}>Reading the file…</div>}
+        {filePreviewError && <div className="embed-status-error" style={{ marginTop: 10 }}>⚠️ {filePreviewError}</div>}
+        {filePreview && !filePreviewLoading && (
+          <div className={filePreview.characters ? "embed-status-ok" : "embed-status-error"}
+               style={{ marginTop: 10, fontSize: "0.82rem" }}>
+            {filePreview.characters
+              ? <>📄 <b>{filePreview.characters.toLocaleString()}</b> characters of text to embed
+                  {chunkMode === "fixed" && chunkSize && (
+                    <> · ≈ <b>{Math.max(1, Math.ceil((filePreview.characters - chunkOverlap)
+                        / Math.max(1, chunkSize - chunkOverlap))).toLocaleString()}</b> chunks at the size below</>
+                  )}</>
+              : "⚠️ No text could be extracted — the PDF may be scanned images. It can't be searched until it has a text layer (run OCR first)."}
+            {filePreview.removed && (filePreview.removed.references > 0 || filePreview.removed.index > 0) && (
+              <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 4 }}>
+                Removed before embedding:
+                {filePreview.removed.references > 0 && <> {filePreview.removed.citations.toLocaleString()} references
+                  ({filePreview.removed.references.toLocaleString()} characters)</>}
+                {filePreview.removed.references > 0 && filePreview.removed.index > 0 && " ·"}
+                {filePreview.removed.index > 0 && <> the index ({filePreview.removed.index.toLocaleString()} characters)</>}
+              </div>
+            )}
+            {filePreview.docx && (
+              <>
+                <br />
+                <b>{filePreview.docx.total_paragraphs}</b> paragraphs · estimated tokens per paragraph:
+                avg <b>{filePreview.docx.avg_tokens_per_paragraph}</b>
+                {" · "}max <b>{filePreview.docx.max_tokens_in_paragraph}</b>
+                {" · "}min <b>{filePreview.docx.min_tokens_in_paragraph}</b>
+                <div style={{ fontSize: "0.68rem", color: "#7A8FA6", marginTop: 4 }}>
+                  Estimated (~4 characters/token), not an exact count from any specific model's tokenizer.
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -290,7 +383,7 @@ export default function AddBookPage({ onBooksChanged }) {
           </div>
         </div>
 
-        {chunkMode === "fixed" && (
+        {chunkMode === "fixed" && chunkCfg && chunkSize != null && (
           <>
             <div style={{ marginTop: 14 }}>
               <label style={{ margin: 0 }}>Chunk Size (characters)</label>
@@ -299,16 +392,17 @@ export default function AddBookPage({ onBooksChanged }) {
               </div>
               <input
                 type="range"
-                min={50}
-                max={1000}
+                min={chunkCfg.min}
+                max={chunkCfg.max}
+                step={chunkCfg.step}
                 value={chunkSize}
                 onChange={(e) => handleChunkSizeChange(Number(e.target.value))}
                 disabled={running}
                 style={{ width: "100%", accentColor: "#FF6B00" }}
               />
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.62rem", color: "#4A5568" }}>
-                <span>50</span>
-                <span>1000</span>
+                <span>{chunkCfg.min.toLocaleString()}</span>
+                <span>{chunkCfg.max.toLocaleString()}</span>
               </div>
               <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 4 }}>
                 Smaller chunks (closer to one verse/paragraph) tend to give sharper, more focused retrieval —
@@ -324,7 +418,7 @@ export default function AddBookPage({ onBooksChanged }) {
               <input
                 type="range"
                 min={0}
-                max={Math.floor(chunkSize * 0.5)}
+                max={Math.floor(chunkSize * chunkCfg.overlap_max_share)}
                 value={chunkOverlap}
                 onChange={(e) => handleChunkOverlapChange(Number(e.target.value))}
                 disabled={running}
@@ -332,7 +426,7 @@ export default function AddBookPage({ onBooksChanged }) {
               />
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.62rem", color: "#4A5568" }}>
                 <span>0</span>
-                <span>{Math.floor(chunkSize * 0.5)}</span>
+                <span>{Math.floor(chunkSize * chunkCfg.overlap_max_share).toLocaleString()}</span>
               </div>
               <div style={{ fontSize: "0.72rem", color: "#FBBF24", marginTop: 4 }}>
                 ⚠️ Set it to 1/6th of chunk size
@@ -354,14 +448,19 @@ export default function AddBookPage({ onBooksChanged }) {
           </label>
         </div>
 
-        <button className="btn" type="submit" disabled={running}>
+        <button className="btn" type="submit" disabled={running || readPages.busy}>
           {running ? "Embedding…" : "⚡ Add & Embed Book"}
         </button>
       </form>
 
       {validationMsg && <div className="embed-status-warn" style={{ marginTop: 10 }}>⚠️ {validationMsg}</div>}
 
-      {job?.status === "running" && (
+      {job?.status === "running" && job.progress?.stage === "read_pages" && (
+        <div className="embed-status-warn" style={{ marginTop: 10 }}>
+          ⏳ 🖨️ {job.progress.read_label}
+        </div>
+      )}
+      {job?.status === "running" && job.progress?.stage !== "read_pages" && (
         <div className="embed-status-warn" style={{ marginTop: 10 }}>
           ⏳ Embedding <b>{job.progress?.current_file}</b>
           {job.progress?.chunk_total ? ` — chunk ${job.progress.chunk_done}/${job.progress.chunk_total}` : ""}
@@ -381,6 +480,17 @@ export default function AddBookPage({ onBooksChanged }) {
           {result.status === "ok" && (
             <div style={{ fontSize: 11, color: "#7A8FA6", marginTop: 4 }}>
               Title: {result.title} · Author: {result.author} · Date: {result.date}
+            </div>
+          )}
+          {result.read_pages && (
+            <div style={{ fontSize: 11, color: "#7A8FA6", marginTop: 4 }}>
+              🖨️ {result.read_pages.message
+                || (result.read_pages.status === "not_required"
+                  ? "Pages checked: none needed reading."
+                  : `Pages read: ${result.read_pages.pages_cleaned?.length ?? 0} of ${result.read_pages.pages_marked}`
+                    + (Object.keys(result.read_pages.pages_failed || {}).length
+                      ? ` (not read: page ${Object.keys(result.read_pages.pages_failed).join(", ")} — retry with 🖨️ Read pages in Book Details)`
+                      : ""))}
             </div>
           )}
         </div>

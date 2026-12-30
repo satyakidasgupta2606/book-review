@@ -262,7 +262,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
       return setRowError("At least one pricing row must be dated today or earlier — every row is in the future.");
     }
 
-    if (editModelType === "model" && !editReasoning) {
+    if ((editModelType === "model" || editModelType === "read_pages") && !editReasoning) {
       setRowError("Choose Reasoning Model: Yes or No.");
       return;
     }
@@ -271,7 +271,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
       const updated = await api.upsertPricing(
         modelId, parsedPricing, editDisplayName.trim(), editModelType,
         editModelType === "rank" ? editBilling : "token",
-        editModelType === "model" ? editReasoning === "yes" : null
+        (editModelType === "model" || editModelType === "read_pages") ? editReasoning === "yes" : null
       );
       patchLocal(modelId, updated);
       setRowMessage("Saved.");
@@ -320,6 +320,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
           <option value="embed">Embed</option>
           <option value="rank">Rank</option>
           <option value="tts">Voice (TTS)</option>
+          <option value="read_pages">Read Pages</option>
         </select>
         <div ref={searchBoxRef} style={{ position: "relative", flex: 1 }}>
           <div style={{ display: "flex", alignItems: "center", position: "relative" }}>
@@ -423,7 +424,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
                   <span style={{ color: "#FF6B00", fontWeight: 600 }}>🧠 {m.display_name || m.model_id}</span>
                   <span style={{ background: "#16324A", color: "#7DB7F0", borderRadius: 4, padding: "1px 7px",
                                  fontSize: "0.66rem", fontWeight: 700, textTransform: "uppercase" }}>
-                    {m.model_type || "model"}
+                    {(m.model_type || "model") === "read_pages" ? "read pages" : (m.model_type || "model")}
                   </span>
                   <span style={{ color: "#4A5568" }}>|</span>
                   <span style={{ color: "#7A8FA6" }}>🆔 {m.model_id}</span>
@@ -454,20 +455,25 @@ export default function UpdateModelPage({ onModelsChanged }) {
                           <option value="embed">Embed</option>
                           <option value="rank">Rank</option>
                           <option value="tts">Voice (TTS)</option>
+                          <option value="read_pages">Read Pages</option>
                         </select>
                       </div>
-                      {editModelType === "model" && (
+                      {(editModelType === "model" || editModelType === "read_pages") && (
                         <div>
-                          <label>Reasoning Model</label>
+                          <label>Reasoning Model *</label>
                           <select value={editReasoning} onChange={(e) => setEditReasoning(e.target.value)} disabled={rowBusy}>
                             <option value="">— choose —</option>
                             <option value="yes">Yes</option>
                             <option value="no">No</option>
                           </select>
                           <div style={{ fontSize: "0.74rem", color: "#7A8FA6", marginTop: 4 }}>
-                            Yes if the model thinks before answering (e.g. Gemini 3.x, OpenAI gpt-5 / o-series, Claude with
-                            thinking). Yes enables the Thinking dropdowns and the 🧠 Reasoning button for this model; No sends
-                            no thinking setting.
+                            {editModelType === "read_pages"
+                              ? <>Yes if the model thinks before answering (e.g. Gemini 2.5 / 3, OpenAI gpt-5 and o-series).
+                                  Yes lets you give it thinking levels under Masters → Thinking Levels, and choose one in Add
+                                  Book's “Thinking for reading” (Low when none is chosen); No sends no thinking setting.</>
+                              : <>Yes if the model thinks before answering (e.g. Gemini 3.x, OpenAI gpt-5 / o-series, Claude with
+                                  thinking). Yes enables the Thinking dropdowns and the 🧠 Reasoning button for this model; No sends
+                                  no thinking setting.</>}
                           </div>
                           {!editReasoning && (
                             <div style={{ fontSize: "0.74rem", color: "#F6AD55", marginTop: 4 }}>

@@ -8,8 +8,10 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from app.config import (GST_PCT, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET,
-                        SERVICE_CHARGE_PCT, USD_TO_INR_RATE)
+from app.config import (GST_PCT, MODEL_TYPES, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET,
+                        RAZORPAY_WEBHOOK_SECRET, READ_PAGES_MODEL_PREFIXES, REASONING_MODEL_TYPES,
+                        SERVICE_CHARGE_PCT,
+                        USD_TO_INR_RATE)
 from app.core.billing import catalog_rows, rank_key_for, topup_breakdown, topup_breakdown_inr
 from app.core.firebase_client import (
     credit_wallet,
@@ -59,8 +61,14 @@ def get_pricing(user: dict = Depends(get_current_user)):
 def upsert_pricing(body: ModelPricingRequest, user: dict = Depends(require_admin)):
     if not body.model_id.strip():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Model name is required.")
-    if body.model_type not in ("model", "embed", "rank", "tts"):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Model Type must be Model, Embed, Rank or Voice (TTS).")
+    if body.model_type not in MODEL_TYPES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Model Type must be Model, Embed, Rank, Voice (TTS) or Read Pages.")
+    if body.model_type == "read_pages" and not body.model_id.strip().startswith(READ_PAGES_MODEL_PREFIXES):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "A Read Pages entry's Model Id must start with "
+                            f"{' or '.join(READ_PAGES_MODEL_PREFIXES)} — a model that reads images "
+                            "(e.g. google_genai:gemini-3.5-flash-lite).")
     if body.model_type == "tts" and not body.model_id.strip().startswith("google_genai:"):
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             "A Voice (TTS) entry's Model Id must start with google_genai: "
@@ -130,7 +138,7 @@ def upsert_pricing(body: ModelPricingRequest, user: dict = Depends(require_admin
         pricing_schedule=[e.model_dump() for e in body.pricing_schedule],
         gst_pct=body.gst_pct, profit_pct=body.profit_pct, max_tokens=body.max_tokens,
         display_name=body.display_name.strip(), model_type=body.model_type, billing=body.billing,
-        reasoning=body.reasoning if body.model_type == "model" else None,
+        reasoning=body.reasoning if body.model_type in REASONING_MODEL_TYPES else None,
     )
     if not ok:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not save pricing.")

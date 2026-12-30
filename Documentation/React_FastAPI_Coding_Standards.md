@@ -1,6 +1,6 @@
 # React + FastAPI Coding Standards
 
-**Version:** 1.7  
+**Version:** 1.8  
 **Scope:** React 18+/19 (TypeScript) frontends styled with Tailwind CSS v4 to Material Design 3 + FastAPI (Python 3.11+). Version-specific features: `Depends(scope=...)` needs FastAPI ≥ 0.121; `Depends(max_concurrency=...)` is newer still — check the release notes for your pinned version before using it.  
 **Audience:** Full-stack teams shipping production web apps
 **Companion:** LangChain Coding Standards (v1.4+) §11 adds the LangChain / LangGraph parts (agents behind the API, user-scoped threads, agent error mapping, streaming agent output). Where the two overlap, this guide is authoritative.  
@@ -770,12 +770,29 @@ const button = cva(
 | Component | M3 essentials |
 |-----------|---------------|
 | Buttons | 40 px high, `rounded-full`, `text-label-large`; **one filled button per area** for the main action, tonal/outlined for secondary, text for low emphasis |
-| Text fields | Filled or outlined, 56 px high; label always visible (floating label or label above); supporting/error text below, linked with `aria-describedby` |
+| Text fields | Filled or outlined, 56 px high; label always visible (floating label or label above); supporting/error text below, linked with `aria-describedby`. Hint text: see §3.10.6.1 |
+| Menus | Hold **options only**, never instructions; `surface-container`, `rounded-extra-small`, `shadow-elevation-2`, items 48 px high; open from the control they belong to |
+| Search fields and comboboxes | A text field with a listbox (WAI-ARIA combobox); the list opens with results, not before — see §3.10.6.1 |
 | Cards | `rounded-medium`; filled (`surface-container`), outlined (`outline-variant` border) or elevated (`shadow-elevation-1`) |
 | Dialogs | `rounded-extra-large`, `surface-container` background, title in `text-headline-small`; actions as text buttons at the bottom right; focus trapped inside, Esc closes |
 | Chips | `rounded-small` (8 px), 32 px high; filter chips for toggles (e.g. selected books), assist chips for actions |
 | Navigation | Bar (compact), rail (medium/expanded), drawer (large) — §3.10.5 |
 | Snackbars | Short status messages at the bottom ("Saved"); not for errors that need action |
+
+##### 3.10.6.1 Hint text, menus and search
+
+| Rule | ✅ Do | ❌ Don't |
+|------|-------|----------|
+| **Hint (placeholder) text** shows an example or what to type, inside the empty field only | `Search by case number, name, party or advocate` | Use the hint as the label, or put information the user needs after they start typing in it (it disappears) |
+| A hint is a short phrase: sentence case, **no full stop**, no "Please" | `e.g. WP(C) 123/2024` | `Please type a case number.` |
+| One place per instruction: hint **or** supporting text, not the same words in both, and never repeated in a menu | Hint in the box; rules ("Up to 15 characters") as supporting text below | The same sentence as placeholder, supporting text and empty-menu message |
+| **Menus hold options.** An empty menu says what happened, not what to do | `Nothing matches “640”.` · `Searching…` | A menu that opens on focus with only `Type a case number…` in it |
+| A **search box** over a large set (hundreds of records) lists nothing and opens no menu until something is typed | List opens with the first matches; footer "Showing the first matches. Keep typing to narrow the list." | Fetch or list every record on focus |
+| A **short fixed list** (a few options) may open on focus with all options | Court: Supreme Court / High Court / District Court | Make people type to see five options |
+| `aria-expanded` is `true` only while a list is actually shown | `aria-expanded={isListShown}` | `aria-expanded={isFocused}` with no list on screen |
+| Information that must stay visible (format, limits, why something is disabled) is **supporting text** below the field, linked with `aria-describedby` | `supportingText="Up to 60 characters."` | Format rules only in the placeholder |
+
+In code: the shared combobox takes `emptyText={null}` for a search box (no list until typing) and a string only for lists that can be opened empty on purpose (e.g. "No arguments yet").
 
 **Icons:** Material Symbols (one style — Outlined or Rounded — across the app), 24 px, decorative icons `aria-hidden="true"`, icon-only buttons with an `aria-label`. Self-host the icon font or use an SVG icon package rather than loading it from a third-party CDN at runtime (CSP, §11.2).
 
@@ -2299,4 +2316,4 @@ Team addenda may pin Next.js vs Vite, SQLAlchemy vs alternatives, and the exact 
 
 Record each deliberate exception (what, why, until when) so reviewers do not re-litigate it on every PR.
 
-*Version history — 1.7: one constants-only `backend/app/config.py` for every backend constant (no functions or classes, no pydantic-settings), required settings checked at startup, constants read through the module and changed in tests with `monkeypatch`, and rule 8 on loading `.env` (only in `config.py`, never overriding OS values, startup warning, never in the container) (§6); matching updates in §0.2, §4, §5, §8, §14, §17 and §18. 1.6: added §0.2 Naming conventions (Python/FastAPI, HTTP API, TypeScript/React, styles, data/storage/config, tests, general rules). 1.5: added §3.10 Material Design 3 on Tailwind (colour roles, type scale, shape, elevation, motion, state layers, window size classes, components, icons) and §12.3 React ↔ FastAPI end to end (worked example, generated types, uploads with progress, downloads, cancellation and timeouts, dev proxy and base URLs, layer rules); `ApiError` carries `request_id`; CORS exposes `Content-Disposition`. 1.4: added §3.9 Styling with Tailwind CSS v4 (setup, tokens, `cn()`/variants, dynamic classes, layout, accessibility, dark mode, `@apply` rules, tooling, migration). 1.3: fixed cross-references; corrected sync/async rules (§8, §9); full error envelope (§12.1); cached settings; `max_concurrency` pitfalls; SSE disconnects, typed events, heartbeats; added client auth storage, error boundaries, outbound HTTP, pagination, idempotency, CSRF, security headers, uploads, long-running jobs, request ids/JSON logs, CI tooling, and the existing-code addendum.*
+*Version history — 1.8: added §3.10.6.1 Hint text, menus and search (hint text inside the empty field only, short phrase without a full stop, one place per instruction, menus hold options only, search boxes over large sets open no list until typing, `aria-expanded` only while a list is shown, rules that must stay visible as supporting text) and Menus / Search fields rows in the §3.10.6 component table. 1.7: one constants-only `backend/app/config.py` for every backend constant (no functions or classes, no pydantic-settings), required settings checked at startup, constants read through the module and changed in tests with `monkeypatch`, and rule 8 on loading `.env` (only in `config.py`, never overriding OS values, startup warning, never in the container) (§6); matching updates in §0.2, §4, §5, §8, §14, §17 and §18. 1.6: added §0.2 Naming conventions (Python/FastAPI, HTTP API, TypeScript/React, styles, data/storage/config, tests, general rules). 1.5: added §3.10 Material Design 3 on Tailwind (colour roles, type scale, shape, elevation, motion, state layers, window size classes, components, icons) and §12.3 React ↔ FastAPI end to end (worked example, generated types, uploads with progress, downloads, cancellation and timeouts, dev proxy and base URLs, layer rules); `ApiError` carries `request_id`; CORS exposes `Content-Disposition`. 1.4: added §3.9 Styling with Tailwind CSS v4 (setup, tokens, `cn()`/variants, dynamic classes, layout, accessibility, dark mode, `@apply` rules, tooling, migration). 1.3: fixed cross-references; corrected sync/async rules (§8, §9); full error envelope (§12.1); cached settings; `max_concurrency` pitfalls; SSE disconnects, typed events, heartbeats; added client auth storage, error boundaries, outbound HTTP, pagination, idempotency, CSRF, security headers, uploads, long-running jobs, request ids/JSON logs, CI tooling, and the existing-code addendum.*

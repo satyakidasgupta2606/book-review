@@ -6,6 +6,61 @@ import { useAuth } from "../context/AuthContext";
 import BookPicker from "../components/BookPicker";
 import AnswerBlocks from "../components/AnswerBlocks";
 
+// Earlier answers sent back with "Remember earlier questions" (the backend keeps the newest
+// HISTORY_TURNS_IN_FULL in full and shortens older ones to one line — config.py).
+const HISTORY_SENT = 20;
+
+/** Footnote under the question box: what happens to the question, and what each option changes. */
+function PromptFootnote({ lesson, chapter, webSearch, remember }) {
+  const li = { marginBottom: 6 };
+  return (
+    <details style={{ marginTop: 8, fontSize: "0.74rem", color: "#7A8FA6", lineHeight: 1.5 }}>
+      <summary style={{ cursor: "pointer" }}>ⓘ How your question is answered</summary>
+      <div style={{ marginTop: 6 }}>
+        <p style={{ margin: "0 0 6px" }}>
+          {lesson
+            ? <>Now: a <b>whole chapter lesson</b> on “{chapter}”.</>
+            : <>Now: an ordinary question{chapter ? <> on the chapter “{chapter}”</> : " across the selected books"}
+                {webSearch ? ", with web search" : ""}{remember ? ", remembering this conversation" : ""}.</>}
+        </p>
+        <ul style={{ margin: 0, paddingLeft: 18 }}>
+          <li style={li}>
+            <b>An ordinary question.</b> The app searches the selected books for the passages that match your
+            question (how many, and how they are searched and ranked, is set in Retrieval settings). It sends
+            those passages and your question to the model chosen in the side panel, which answers from them
+            and lists them as Sources. Choosing a chapter limits the search to that chapter and makes the
+            answer explain like a teacher.
+          </li>
+          <li style={li}>
+            <b>Whole chapter lesson (every section, in book order).</b> No search and no ranking: the app
+            takes every chunk of the chapter from the book’s index, in book order, and joins them back into
+            the chapter’s full text. It splits that text at the chapter’s own section headings (2.1, 2.1.1 …)
+            and writes the lesson one section at a time: each AI call gets one section’s text, so every
+            section is covered and no single answer runs too long. Length sets the spoken length, shared
+            between sections by how much text each has. The book’s exercises / self-examination sections are
+            left out unless “Include exercises / self-examination” is ticked. The text in the box is the
+            instruction each part follows, and you can edit it. Max Token applies to each part; earlier
+            questions and web search are not sent.
+          </li>
+          <li style={li}>
+            <b>Include external sources (web search).</b> Offered to admins for a chapter question, not a
+            whole lesson, with a Gemini model. The model may also search Google and cite web pages next to
+            the book’s passages. Google bills that search separately; it is not taken from your balance and
+            this app doesn’t track its cost.
+          </li>
+          <li style={li}>
+            <b>Remember earlier questions.</b> Sends this conversation’s earlier questions and answers with
+            the new one (the latest in full, older ones shortened), so a follow-up like “explain that more”
+            makes sense. For a follow-up, the app first turns it into a stand-alone search (one small extra
+            AI call), so the right passages are found. It uses more tokens; New conversation clears it.
+            Not used for whole chapter lessons.
+          </li>
+        </ul>
+      </div>
+    </details>
+  );
+}
+
 export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaster = {}, retrievalK, maxPassages, onSelectedCountChange, maxTokens, rerankModel, thinking = "auto", thinkingLevels = [], onQueryComplete }) {
   const { user } = useAuth();
   const isAdmin = user?.admin === "Y";
@@ -55,8 +110,7 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
   const [chatModels, setChatModels] = useState([]);   // chat models from Masters, for the class's model picker
   // 🧩 Embed lecture panel for one saved query: {id, size, status, busy, error}
   const [lectureIdx, setLectureIdx] = useState(null);
-  const [lectureCfg, setLectureCfg] = useState({ default: 1000, min: 300, max: 3000, step: 100, overlap: 0.15 });
-  useEffect(() => { api.lectureIndexSettings().then(setLectureCfg).catch(() => {}); }, []);
+  const [lectureCfg, setLectureCfg] = useState(null);   // slider limits, speaking rate and embed price (config.py, Masters)
   // While an embedding runs, poll its progress; refresh the saved list when it finishes.
   useEffect(() => {
     if (!lectureIdx || lectureIdx.status?.state !== "running") return undefined;
@@ -78,7 +132,16 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
 
   async function openLectureIndex(r) {
     if (lectureIdx?.id === r.id) { setLectureIdx(null); return; }
-    setLectureIdx({ id: r.id, size: r.lecture_chunk_size || lectureCfg.default, chars: (r.answer || "").length,
+    // Read the settings on every open, so a price changed in Masters shows straight away.
+    let cfg;
+    try {
+      cfg = await api.lectureIndexSettings();
+      setLectureCfg(cfg);
+    } catch (e) {
+      setTeacherState((s) => ({ ...s, [r.id]: { status: "error", text: `Couldn't open lecture embedding: ${e.message}` } }));
+      return;
+    }
+    setLectureIdx({ id: r.id, size: r.lecture_chunk_size || cfg.default, chars: (r.answer || "").length,
                     status: null, busy: false, error: "" });
     try {
       const st = await api.lectureIndexStatus(r.id);
@@ -210,7 +273,7 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
     setSaveMsg("");
     const history = remember
       ? messages.filter((m) => m.status === "done" && m.result?.answer)
-          .slice(-20).map((m) => ({ question: m.question, answer: m.result.answer }))
+          .slice(-HISTORY_SENT).map((m) => ({ question: m.question, answer: m.result.answer }))
       : null;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setMessages((prev) => [...prev, { id, question: q, status: "running", progress: null, lastProgress: null,
@@ -502,6 +565,7 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                         </div>
                         <div style={{ fontSize: "0.68rem", color: "#7A8FA6" }}>
                           {r.book_title} · {r.model_name} · {r.created_at?.slice(0, 19).replace("T", " ")} UTC
+                          {r.answer ? ` · ${r.answer.length.toLocaleString()} characters` : ""}
                         </div>
                       </div>
                       {/* Free browser read-aloud — only until a teacher-voice recording exists;
@@ -545,7 +609,7 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                           style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 6 }}
                           onClick={() => openLectureIndex(r)}
                           title={r.lecture_index_path
-                            ? `Lecture embedded in ${r.lecture_chunks} pieces of ${r.lecture_chunk_size} characters — click to re-embed`
+                            ? `Lecture embedded in ${r.lecture_chunks} chunks of ${r.lecture_chunk_size} characters — click to re-embed`
                             : "Embed the lecture so a class can find the part a question is about, wherever it was in the recording"}
                         >
                           {r.lecture_index_path ? "🧩 Lecture ✓" : "🧩 Embed lecture"}
@@ -575,10 +639,17 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                         {teacherState[r.id].text}
                       </div>
                     )}
-                    {lectureIdx?.id === r.id && (() => {
+                    {lectureIdx?.id === r.id && lectureCfg && (() => {
                       const st = lectureIdx.status || {};
                       const running = st.state === "running";
-                      const pieces = Math.max(1, Math.ceil(lectureIdx.chars / (lectureIdx.size * (1 - lectureCfg.overlap))));
+                      const size = lectureIdx.size;
+                      const chunks = Math.max(1, Math.ceil(lectureIdx.chars / (size * (1 - lectureCfg.overlap))));
+                      // Text embedded = the lecture plus the overlapping parts that are embedded twice.
+                      const embeddedChars = lectureIdx.chars + (chunks - 1) * size * lectureCfg.overlap;
+                      const price = lectureCfg.embed_price_per_1m;
+                      const cost = price == null ? null : (embeddedChars / lectureCfg.chars_per_token) * price / 1_000_000;
+                      const costText = cost == null ? "no Embed price set in Masters"
+                        : cost < 0.0001 ? "under $0.0001" : `≈ $${cost.toFixed(4)}`;
                       return (
                         <div style={{ background: "#0B1622", border: "1px solid #1E3448", borderRadius: 8,
                                       padding: "10px 14px", marginBottom: 10, fontSize: "0.82rem" }}>
@@ -600,9 +671,9 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                             <b style={{ minWidth: 120 }}>{lectureIdx.size.toLocaleString()} characters</b>
                           </label>
                           <div style={{ color: "#7A8FA6", margin: "4px 0 8px" }}>
-                            ≈ {Math.round(lectureIdx.size / 850 * 60)} s of speech per piece · ≈ {pieces} pieces for this
-                            lecture ({lectureIdx.chars.toLocaleString()} characters) · default {lectureCfg.default.toLocaleString()}.
-                            Smaller pieces match one idea precisely; larger ones keep a whole derivation step together.
+                            Chunk size {size.toLocaleString()} characters ≈ {Math.round(size / lectureCfg.speech_chars_per_minute * 60)} s
+                            of speech per chunk · estimated cost {costText} · default {lectureCfg.default.toLocaleString()}.
+                            Smaller chunks match one idea precisely; larger ones keep a whole explanation together.
                           </div>
                           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                             <button className="btn" style={{ padding: "4px 14px", fontSize: "0.8rem" }}
@@ -613,8 +684,8 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                             <button className="btn btn-secondary" style={{ padding: "4px 14px", fontSize: "0.8rem" }}
                               onClick={() => setLectureIdx(null)}>Close</button>
                             <span style={{ color: st.state === "failed" ? "#F87171" : "#7A8FA6" }}>
-                              {running ? `Embedding ${st.done || 0} of ${st.total || "…"} pieces…`
-                                : st.state === "ready" ? `✓ Embedded: ${st.chunks} pieces of ${st.chunk_size} characters`
+                              {running ? `Embedding ${st.done || 0} of ${st.total || "…"} chunks…`
+                                : st.state === "ready" ? `✓ Embedded: ${st.chunks} chunks of ${st.chunk_size} characters`
                                   + (st.indexed_at ? ` (${st.indexed_at.slice(0, 16).replace("T", " ")} UTC)` : "")
                                   + (st.error ? ` · the last re-embed failed: ${st.error}` : "")
                                 : st.state === "failed" ? `⚠️ Embedding failed: ${st.error || "unknown error"}. Click Retry.`
@@ -947,13 +1018,13 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
           />
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 6 }}>
             <label style={{ margin: 0, display: "flex", alignItems: "center", gap: 6, fontSize: "0.8rem", cursor: "pointer" }}
-                   title="When on, the AI is shown your earlier questions and its answers (last 5 turns) so follow-ups like 'explain that more' work. Uses more tokens.">
+                   title="When on, the AI is shown your earlier questions and its answers in this conversation, so follow-ups like 'explain that more' work. Uses more tokens. See “How your question is answered” below.">
               <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} disabled={running} />
               Remember earlier questions
             </label>
             {remember && messages.filter((m) => m.status === "done").length > 0 && (
               <span style={{ fontSize: "0.75rem", color: "#7A8FA6" }}>
-                🧠 Remembering {Math.min(messages.filter((m) => m.status === "done").length, 5)} earlier
+                🧠 Remembering {Math.min(messages.filter((m) => m.status === "done").length, HISTORY_SENT)} earlier
                 {" "}question{messages.filter((m) => m.status === "done").length === 1 ? "" : "s"}
               </span>
             )}
@@ -971,6 +1042,8 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
             </button>
           </div>
         </div>
+        <PromptFootnote lesson={Boolean(chapter && wholeChapter)} chapter={chapter}
+                        webSearch={Boolean(chapter && !wholeChapter && useGoogleSearch)} remember={remember} />
       </div>
 
       {/* ── Prompt / Passages popup ─────────────────────────────────── */}

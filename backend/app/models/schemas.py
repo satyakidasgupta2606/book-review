@@ -54,7 +54,10 @@ class BookSummary(BaseModel):
     author: str | None = None
     date: str | None = None
     comment: str | None = None
-    category: str | None = None
+    category: str | None = None   # the Subject
+    board: str | None = None
+    degree: str | None = None
+    stream: str | None = None
     # Manually-entered chapter names + resolved positions (see
     # embedder.resolve_chapter_boundaries) — Part 1 of the "AI teacher"
     # chapter feature. None/empty if no chapters were defined for this book.
@@ -68,6 +71,8 @@ class BookSummary(BaseModel):
     avg_tokens_per_paragraph: float | None = None
     max_tokens_in_paragraph: int | None = None
     min_tokens_in_paragraph: int | None = None
+    # 🖨️ Read pages result — see ReviewField.CLEANING. None if never run.
+    cleaning: dict | None = None
 
 
 class BookSearchResponse(BaseModel):
@@ -83,16 +88,21 @@ class UpdateBookRequest(BaseModel):
     author: str | None = None
     date: str | None = None
     comment: str | None = None
-    category: str | None = None   # "" clears it; must exist in the Category master
+    category: str | None = None   # the Subject: "" clears it; must exist in Masters > Subject
+    board: str | None = None      # "" clears it; must exist in Masters > Board/University
+    degree: str | None = None     # "" clears it; must exist in Masters > Degree
+    stream: str | None = None     # "" clears it; must exist in Masters > Stream (the Subject must be in it)
 
 
-class CategoryRequest(BaseModel):
+class CategoryRequest(BaseModel):      # Masters > Subject
     name: str
+    stream_id: str | None = None        # required: the Stream (Masters > Stream) the subject belongs to
 
 
-class CategoryItem(BaseModel):
+class CategoryItem(BaseModel):         # a Subject
     id: str
     name: str
+    stream_id: str | None = None        # None for a subject saved before subjects had streams
     book_count: int = 0
 
 
@@ -184,7 +194,8 @@ class PricingScheduleEntry(BaseModel):
 class ModelPricingRequest(BaseModel):
     model_id: str          # technical identifier passed to init_chat_model(), e.g. "provider:model-name"
     display_name: str = "" # friendly label shown in dropdowns — falls back to model_id if blank
-    model_type: str = "model"  # "model" (chat LLM, selectable in the sidebar) | "embed" | "rank" | "tts" (teacher voice).
+    model_type: str = "model"  # "model" (chat LLM, selectable in the sidebar) | "embed" | "rank" | "tts" (teacher voice)
+    #                            | "read_pages" (reads scanned/handwritten PDF pages — see core/page_reader.py).
                            # Embed/Rank entries exist only to carry a price shown and charged on the
                            # Payment page; they are never offered as a chat model.
     gst_pct: float = 0.0     # retired: GST and service charge are now global top-up settings
@@ -197,7 +208,7 @@ class ModelPricingRequest(BaseModel):
     billing: str = "token"  # Rank entries only: "token" (e.g. Gemini grading) or "search" (e.g. Cohere
                             # Rerank, priced per search: the Input price is the cost of
                             # `input_token_limit` searches). Always "token" for the other types.
-    reasoning: bool | None = None  # LLM models only: does it think before answering? Set on Add/Update Model.
+    reasoning: bool | None = None  # Model and Read Pages types: does it think before answering? Set on Add/Update Model.
                                    # None (old entries) = not set → LangChain's model profile decides.
                                    # False → no thinking setting, no reasoning summary, Thinking dropdowns off.
     pricing_schedule: list[PricingScheduleEntry]
@@ -276,7 +287,7 @@ class WalletBalance(BaseModel):
 
 
 class CatalogRow(BaseModel):
-    type: str            # "model" | "embed" | "rank" | "tts"
+    type: str            # "model" | "embed" | "rank" | "tts" | "read_pages"
     name: str
     price_text: str
     free: bool = False

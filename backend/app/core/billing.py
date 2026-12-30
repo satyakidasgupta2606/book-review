@@ -201,6 +201,16 @@ def catalog_rows(registered: list[dict]) -> list[dict]:
                      "free": e["in_per_1m"] == 0 and e["out_per_1m"] == 0, "price_text": text,
                      "rerank_key": None,
                      "choosable": "Used by 🎙️ Teacher voice on saved queries (made once, then replayed free)"})
+    for m in registered:
+        if m.get("model_type") != "read_pages":
+            continue
+        e = _rank_price_entry({**m, "billing": "token"})
+        rows.append({"type": "read_pages", "name": m.get("display_name") or m["model_id"],
+                     "free": e["in_per_1m"] == 0 and e["out_per_1m"] == 0,
+                     "price_text": f"{_inr(e['in_per_1m'])} per 1M input tokens · "
+                                   f"{_inr(e['out_per_1m'])} per 1M output tokens (each page read once)",
+                     "rerank_key": None,
+                     "choosable": "Yes — “Read pages with” in Add Book"})
     return rows
 
 

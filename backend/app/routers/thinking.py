@@ -13,6 +13,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from app.config import REASONING_MODEL_TYPES
 from app.core import thinking as th
 from app.core.firebase_client import (
     delete_thinking_levels, init_firebase, list_model_pricing, list_thinking_levels, set_thinking_levels,
@@ -37,9 +38,9 @@ class ThinkingLevelsRequest(BaseModel):
 
 
 def _chat_models(db) -> dict[str, str]:
-    """Registered chat models (Model Type = LLM model) → display name."""
+    """Registered chat and Read Pages models (the types with "Reasoning Model") → display name."""
     return {m["model_id"]: (m.get("display_name") or m["model_id"])
-            for m in list_model_pricing(db) if m.get("model_type", "model") == "model"}
+            for m in list_model_pricing(db) if m.get("model_type", "model") in REASONING_MODEL_TYPES}
 
 
 @router.get("")

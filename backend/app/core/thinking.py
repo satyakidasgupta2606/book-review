@@ -26,6 +26,8 @@ import re
 import threading
 import time
 
+from app.config import REASONING_MODEL_TYPES
+
 RESERVED = ("auto", "default", "sidebar", "keep")      # dropdown words, not level names
 _NUMBER_RE = re.compile(r"-?\d+")
 _SCALE = {"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
@@ -68,7 +70,7 @@ def _load() -> dict[str, dict]:
             by_model[r["model_id"]] = n
     # "Reasoning Model" Yes/No from Add/Update Model (None = not set)
     flags = {m["model_id"]: m.get("reasoning") for m in list_model_pricing(db)
-             if m.get("model_type", "model") == "model" and m.get("reasoning") is not None}
+             if m.get("model_type", "model") in REASONING_MODEL_TYPES and m.get("reasoning") is not None}
     with _lock:
         _cache.update(at=time.time(), by_model=by_model, flags=flags)
     return by_model

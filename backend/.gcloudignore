@@ -1,3 +1,5 @@
+.gcloudignore
+.git/
 venv/
 .venv/
 __pycache__/
@@ -12,3 +14,5 @@ FAISS/
 _gcs_cache/
 Book Review/
 retrieval_scores.txt
+cleaned/
+firestore_export/

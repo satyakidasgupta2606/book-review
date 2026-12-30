@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, pollJob } from "../api/client";
+import { AcademicRow, SubjectSelect } from "../components/StreamSubjectPicker";
 
 const PAGE_SIZE = 50;
 const SUGGESTION_LIMIT = 25;
@@ -35,8 +36,10 @@ export default function BookDetailsPage({ onBooksChanged }) {
   const [editAuthor, setEditAuthor] = useState("");
   const [editDate, setEditDate] = useState("");
   const [editComment, setEditComment] = useState("");
-  const [editCategory, setEditCategory] = useState("");
-  const [categories, setCategories] = useState([]);
+  const [editCategory, setEditCategory] = useState("");   // the Subject
+  const [editBoard, setEditBoard] = useState("");
+  const [editDegree, setEditDegree] = useState("");
+  const [editStream, setEditStream] = useState("");
   const [editChapters, setEditChapters] = useState([""]);
   const [chapterError, setChapterError] = useState(null);
   const [reembedding, setReembedding] = useState(false);
@@ -101,9 +104,6 @@ export default function BookDetailsPage({ onBooksChanged }) {
   // triggers the load a bit BEFORE the sentinel is actually on screen,
   // so the next batch is ready by the time the user actually reaches the
   // bottom, not after.
-  useEffect(() => {
-    api.listCategories().then(setCategories).catch(() => {});
-  }, []);
 
   useEffect(() => {
     if (!sentinelRef.current) return;
@@ -197,6 +197,9 @@ export default function BookDetailsPage({ onBooksChanged }) {
     setEditDate(book.date || "");
     setEditComment(book.comment || "");
     setEditCategory(book.category || "");
+    setEditBoard(book.board || "");
+    setEditDegree(book.degree || "");
+    setEditStream(book.stream || "");
     // book.chapters is [{name, start_pos}, ...] (see save_chapters) —
     // only the names are editable here; start_pos gets recomputed fresh
     // against the actual text every time chapters are re-validated.
@@ -212,7 +215,8 @@ export default function BookDetailsPage({ onBooksChanged }) {
 
     setRowBusy(true);
     try {
-      const updated = await api.updateBook(fileName, editTitle.trim(), editAuthor.trim(), editDate.trim(), editComment.trim(), editCategory);
+      const updated = await api.updateBook(fileName, editTitle.trim(), editAuthor.trim(), editDate.trim(), editComment.trim(), editCategory,
+        { board: editBoard, degree: editDegree, stream: editStream });
       setItems((prev) => prev.map((b) => (b.file_name === fileName ? { ...b, ...updated } : b)));
       setRowMessage("Saved.");
       onBooksChanged?.();
@@ -437,6 +441,10 @@ export default function BookDetailsPage({ onBooksChanged }) {
 
                 {isOpen && (
                   <div style={{ borderTop: "1px solid #1E3448", padding: "14px 16px" }}>
+                    <AcademicRow board={editBoard} degree={editDegree} stream={editStream}
+                                 onBoard={setEditBoard} onDegree={setEditDegree} onStream={setEditStream}
+                                 disabled={rowBusy} />
+                    <div style={{ height: 10 }} />
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14 }}>
                       <div>
                         <label>Book Title</label>
@@ -468,14 +476,8 @@ export default function BookDetailsPage({ onBooksChanged }) {
                     </div>
 
                     <div style={{ marginTop: 14 }}>
-                      <label>Category</label>
-                      <select value={editCategory} onChange={(e) => setEditCategory(e.target.value)} disabled={rowBusy}>
-                        <option value="">— None —</option>
-                        {categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
-                        {editCategory && !categories.some((c) => c.name === editCategory) && (
-                          <option value={editCategory}>{editCategory}</option>
-                        )}
-                      </select>
+                      <SubjectSelect stream={editStream} value={editCategory} onChange={setEditCategory}
+                                     disabled={rowBusy} noneLabel="— None —" />
                     </div>
 
                     <div style={{ marginTop: 14 }}>
@@ -572,9 +574,12 @@ export default function BookDetailsPage({ onBooksChanged }) {
                       Embedded: {b.embedded_at ? b.embedded_at.slice(0, 19).replace("T", " ") + " UTC" : "—"}
                     </div>
 
-                    {b.category && (
+                    {(b.board || b.degree || b.stream || b.category) && (
                       <div style={{ fontSize: "0.78rem", color: "#7A8FA6", marginTop: 6 }}>
-                        🏷️ Category: <b>{b.category}</b>
+                        {[b.board && <>🎓 <b>{b.board}</b></>, b.degree && <>Degree: <b>{b.degree}</b></>,
+                          b.stream && <>Stream: <b>{b.stream}</b></>, b.category && <>🏷️ Subject: <b>{b.category}</b></>]
+                          .filter(Boolean)
+                          .map((part, i) => <span key={i}>{i > 0 && " · "}{part}</span>)}
                       </div>
                     )}
 

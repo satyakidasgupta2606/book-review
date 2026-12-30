@@ -394,11 +394,19 @@ class LectureIndexRequest(BaseModel):
 
 @router.get("/lecture-index-settings")
 def lecture_index_settings(user: dict = Depends(get_current_user)):
-    """Slider limits and default for the lecture chunk size (config.py)."""
-    from app.config import (LECTURE_CHUNK_DEFAULT, LECTURE_CHUNK_MAX, LECTURE_CHUNK_MIN,
-                            LECTURE_CHUNK_OVERLAP, LECTURE_CHUNK_STEP)
+    """Slider limits and default for the lecture chunk size (config.py), plus what the panel needs
+    to show a chunk as seconds of speech and to estimate the embedding cost before a run."""
+    from app.config import (EST_CHARS_PER_TOKEN, LECTURE_CHUNK_DEFAULT, LECTURE_CHUNK_MAX,
+                            LECTURE_CHUNK_MIN, LECTURE_CHUNK_OVERLAP, LECTURE_CHUNK_STEP,
+                            LECTURE_SPEECH_CHARS_PER_MINUTE)
+    from app.core.billing import get_service_prices
+    from app.core.firebase_client import init_firebase
+    embed = get_service_prices(init_firebase()).get("embed") or {}
     return {"default": LECTURE_CHUNK_DEFAULT, "min": LECTURE_CHUNK_MIN, "max": LECTURE_CHUNK_MAX,
-            "step": LECTURE_CHUNK_STEP, "overlap": LECTURE_CHUNK_OVERLAP}
+            "step": LECTURE_CHUNK_STEP, "overlap": LECTURE_CHUNK_OVERLAP,
+            "speech_chars_per_minute": LECTURE_SPEECH_CHARS_PER_MINUTE,
+            "chars_per_token": EST_CHARS_PER_TOKEN,
+            "embed_price_per_1m": embed.get("in_per_1m")}      # None when no Embed price is set in Masters
 
 
 @router.get("/history/{record_id}/lecture-index")

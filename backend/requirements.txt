@@ -23,3 +23,7 @@ google-cloud-storage>=2.10
 # Teacher voice (Gemini TTS, Interactions API) and MP3 encoding without ffmpeg
 google-genai>=2.25.0
 lameenc>=1.7
+
+# 🖨️ Read pages (core/page_reader.py): page check and rendering; Pillow for the page images
+pypdfium2>=4.30
+pillow>=10.0

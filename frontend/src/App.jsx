@@ -12,6 +12,7 @@ import PaymentPage from "./pages/PaymentPage";
 import AddModelPage from "./pages/AddModelPage";
 import UpdateModelPage from "./pages/UpdateModelPage";
 import CategoryPage from "./pages/CategoryPage";
+import ListMasterPage from "./pages/ListMasterPage";
 import ThinkingLevelsPage from "./pages/ThinkingLevelsPage";
 import { api } from "./api/client";
 
@@ -40,7 +41,10 @@ const MENU = [
     children: [
       { id: "addmodel", label: "Add Model" },
       { id: "updatemodel", label: "Update Model" },
-      { id: "category", label: "Category" },
+      { id: "boards", label: "Board/University" },
+      { id: "streams", label: "Stream" },
+      { id: "category", label: "Subject" },
+      { id: "degrees", label: "Degree" },
       { id: "thinking", label: "Thinking Levels" },
     ],
   },
@@ -62,15 +66,12 @@ function flattenLeaves(menu) {
 export default function App() {
   const { user, booting } = useAuth();
   const [tab, setTab] = useState("rag");
-  // Side panel: two model dropdowns. Either may be blank.
-  //   both chosen → reasoning model writes Whole chapter lessons; non-reasoning model answers
-  //                 questions (incl. follow-ups) and does the follow-up search rewrite;
-  //   one chosen  → that model does everything.
-  const [reasoningModel, setReasoningModel] = useState("");
-  const [nonReasoningModel, setNonReasoningModel] = useState("");
-  const answerModel = nonReasoningModel || reasoningModel;   // questions, follow-ups, rewrite
-  const lessonModel = reasoningModel || nonReasoningModel;   // Whole chapter lessons
-  const selectedModel = answerModel;                         // pages with a single model (Direct, Payment, PDF)
+  // Side panel: one Model dropdown. That model answers questions and follow-ups, does the
+  // follow-up search rewrite and writes Whole chapter lessons.
+  const [model, setModel] = useState("");
+  const answerModel = model;    // questions, follow-ups, rewrite
+  const lessonModel = model;    // Whole chapter lessons
+  const selectedModel = model;  // pages with a single model (Direct, Payment, PDF)
   // Sidebar's "Chunks pulled" slider (4-200) — overrides RETRIEVAL_K per
   // query. Lifted up here (not local to Sidebar) since QueryRagPage also
   // needs the current value when it submits a query.
@@ -103,7 +104,7 @@ export default function App() {
   // Masters > Thinking Levels: model_id → allowed levels. Every Thinking dropdown is built from it.
   const [thinkingMaster, setThinkingMaster] = useState({});
   const [thinkingVersion, setThinkingVersion] = useState(0);
-  // Side-panel Thinking level follows the reasoning model (or the only model chosen).
+  // Side-panel Thinking level follows the chosen model; none set up for it → the dropdown is off.
   const thinkingLevels = thinkingMaster[lessonModel] || [];
 
   const isAdmin = user?.admin === "Y";
@@ -131,8 +132,7 @@ export default function App() {
   // object reference (which changes on every login call regardless of
   // whether it's actually a different person).
   useEffect(() => {
-    setReasoningModel("");
-    setNonReasoningModel("");
+    setModel("");
     setRetrievalK(8);
     setMaxPassages(null);
     setMaxTokens(2048);
@@ -168,10 +168,8 @@ export default function App() {
   return (
     <div className="app-shell">
       <Sidebar
-        reasoningModel={reasoningModel}
-        onReasoningModelChange={setReasoningModel}
-        nonReasoningModel={nonReasoningModel}
-        onNonReasoningModelChange={setNonReasoningModel}
+        model={model}
+        onModelChange={setModel}
         modelsVersion={modelsVersion}
         balanceRefreshKey={balanceVersion}
         retrievalK={retrievalK}
@@ -206,6 +204,9 @@ export default function App() {
         {tab === "addmodel" && isAdmin && <AddModelPage onModelsChanged={bumpModelsVersion} />}
         {tab === "updatemodel" && isAdmin && <UpdateModelPage onModelsChanged={bumpModelsVersion} />}
         {tab === "category" && isAdmin && <CategoryPage />}
+        {tab === "boards" && isAdmin && <ListMasterPage kind="boards" title="Board/University" placeholder="New board or university, e.g. CBSE or University of Delhi" />}
+        {tab === "streams" && isAdmin && <ListMasterPage kind="streams" title="Stream" placeholder="New stream, e.g. Science" />}
+        {tab === "degrees" && isAdmin && <ListMasterPage kind="degrees" title="Degree" placeholder="New degree, e.g. B.Sc." />}
         {tab === "thinking" && isAdmin && <ThinkingLevelsPage onChanged={() => setThinkingVersion((v) => v + 1)} />}
       </main>
     </div>
