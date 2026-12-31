@@ -240,7 +240,7 @@ def _tts_pricing(db) -> dict:
                             "in Masters (e.g. google_genai:gemini-3.8-flash-lite-tts) with its prices.")
     entries.sort(key=lambda m: m.get("model_id", ""))
     mid = entries[0]["model_id"]
-    return get_model_pricing(db, mid) or entries[0]
+    return get_model_pricing(db, mid, "tts") or entries[0]
 
 
 class _PartStore:

@@ -467,7 +467,7 @@ _reading_jobs: dict[str, str] = {}      # file name -> job id of the reading in 
 
 def _read_pages_pricing(db, model_id: str) -> dict:
     """The Masters entry of a Read Pages model, with its current prices."""
-    pricing = get_model_pricing(db, model_id.strip()) if model_id.strip() else None
+    pricing = get_model_pricing(db, model_id.strip(), "read_pages") if model_id.strip() else None
     if not pricing or pricing.get("model_type") != "read_pages":
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"“{model_id}” is not a Read Pages model. Add one in Masters → Add Model "

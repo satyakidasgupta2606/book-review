@@ -105,7 +105,8 @@ export default function AddModelPage({ onModelsChanged }) {
       await api.upsertPricing(
         modelId.trim(), parsedPricing, displayName.trim(), modelType,
         modelType === "rank" ? billing : "token",
-        (modelType === "model" || modelType === "read_pages") ? reasoning === "yes" : null
+        (modelType === "model" || modelType === "read_pages") ? reasoning === "yes" : null,
+        true   // create: refuse if this Model Id already exists with this Model Type
       );
       setSavedMsg(`Added "${displayName.trim()}".`);
       resetForm();

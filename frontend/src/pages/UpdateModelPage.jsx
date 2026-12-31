@@ -18,6 +18,9 @@ function emptyPricingRow() {
   return { input_price_usd: "", input_token_limit: "", output_price_usd: "", output_token_limit: "", effective_date: todayIso() };
 }
 
+// A model entry is unique by Model Id + Model Type (one model can be both a Model and Read Pages).
+const keyOf = (m) => `${m.model_type || "model"}|${m.model_id}`;
+
 export default function UpdateModelPage({ onModelsChanged }) {
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");   // all | model | embed | rank
@@ -186,11 +189,11 @@ export default function UpdateModelPage({ onModelsChanged }) {
   function toggleExpand(m) {
     setRowError("");
     setRowMessage("");
-    if (expandedId === m.model_id) {
+    if (expandedId === keyOf(m)) {
       setExpandedId(null);
       return;
     }
-    setExpandedId(m.model_id);
+    setExpandedId(keyOf(m));
     setEditDisplayName(m.display_name || "");
     setEditBilling(m.billing || "token");
     setEditModelType(m.model_type || "model");
@@ -216,18 +219,19 @@ export default function UpdateModelPage({ onModelsChanged }) {
     setEditPricingSchedule((rows) => (rows.length === 1 ? rows : rows.filter((_, idx) => idx !== i)));
   }
 
-  function patchLocal(modelId, patch) {
-    setItems((prev) => prev.map((m) => (m.model_id === modelId ? { ...m, ...patch } : m)));
-    setFilteredAll((prev) => prev.map((m) => (m.model_id === modelId ? { ...m, ...patch } : m)));
+  function patchLocal(key, patch) {
+    setItems((prev) => prev.map((m) => (keyOf(m) === key ? { ...m, ...patch } : m)));
+    setFilteredAll((prev) => prev.map((m) => (keyOf(m) === key ? { ...m, ...patch } : m)));
     allModelsRef.current = null;  // invalidate — the cache would otherwise still show pre-save values
   }
 
-  async function handleSave(modelId) {
+  async function handleSave(model) {
+    const modelId = model.model_id;
     setRowError("");
     setRowMessage("");
     if (!editDisplayName.trim()) return setRowError("Display Name cannot be empty.");
 
-    const currentModel = items.find((m) => m.model_id === modelId);
+    const currentModel = model;
     const perSearch = editModelType === "rank" && editBilling === "search";
     const originalPricingDates = new Set((currentModel?.pricing_schedule || []).map((e) => e.effective_date));
     const today = todayIso();
@@ -273,7 +277,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
         editModelType === "rank" ? editBilling : "token",
         (editModelType === "model" || editModelType === "read_pages") ? editReasoning === "yes" : null
       );
-      patchLocal(modelId, updated);
+      patchLocal(keyOf(model), updated);
       setRowMessage("Saved.");
       onModelsChanged?.();
     } catch (ex) {
@@ -283,16 +287,17 @@ export default function UpdateModelPage({ onModelsChanged }) {
     }
   }
 
-  async function handleDelete(modelId, displayName) {
+  async function handleDelete(model) {
+    const { model_id: modelId, display_name: displayName } = model;
     if (!window.confirm(`Delete "${displayName || modelId}"? This removes it from the model catalog permanently.`)) {
       return;
     }
     setRowBusy(true);
     setRowError("");
     try {
-      await api.deleteModelPricing(modelId);
-      setItems((prev) => prev.filter((m) => m.model_id !== modelId));
-      setFilteredAll((prev) => prev.filter((m) => m.model_id !== modelId));
+      await api.deleteModelPricing(modelId, model.model_type || "model");
+      setItems((prev) => prev.filter((m) => keyOf(m) !== keyOf(model)));
+      setFilteredAll((prev) => prev.filter((m) => keyOf(m) !== keyOf(model)));
       allModelsRef.current = null;  // invalidate — the cache would otherwise still show the deleted model
       setTotal((t) => (t !== null ? t - 1 : t));
       setExpandedId(null);
@@ -366,7 +371,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
               )}
               {!suggestionsLoading && suggestions.map((m) => (
                 <div
-                  key={m.model_id}
+                  key={keyOf(m)}
                   onClick={() => selectSuggestion(m)}
                   style={{
                     padding: "10px 14px", cursor: "pointer", fontSize: "0.85rem",
@@ -376,6 +381,7 @@ export default function UpdateModelPage({ onModelsChanged }) {
                 >
                   <span style={{ color: "#F0EAD6" }}>{m.display_name || m.model_id}</span>
                   {m.display_name && <span style={{ color: "#7A8FA6" }}> — {m.model_id}</span>}
+                  <span style={{ color: "#FBBF24" }}> · {(m.model_type || "model") === "read_pages" ? "read pages" : (m.model_type || "model")}</span>
                 </div>
               ))}
             </div>
@@ -404,10 +410,10 @@ export default function UpdateModelPage({ onModelsChanged }) {
           )}
 
           {items.map((m) => {
-            const isOpen = expandedId === m.model_id;
+            const isOpen = expandedId === keyOf(m);
             const pricingCount = (m.pricing_schedule || []).length || 1;
             return (
-              <div className="book-card" key={m.model_id} style={{ padding: 0, overflow: "hidden" }}>
+              <div className="book-card" key={keyOf(m)} style={{ padding: 0, overflow: "hidden" }}>
                 <div
                   onClick={() => toggleExpand(m)}
                   style={{
@@ -585,12 +591,12 @@ export default function UpdateModelPage({ onModelsChanged }) {
                     {rowMessage && <div className="embed-status-ok" style={{ marginTop: 10 }}>✅ {rowMessage}</div>}
 
                     <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
-                      <button className="btn" onClick={() => handleSave(m.model_id)} disabled={rowBusy}>
+                      <button className="btn" onClick={() => handleSave(m)} disabled={rowBusy}>
                         💾 Save Changes
                       </button>
                       <button
                         className="btn btn-secondary"
-                        onClick={() => handleDelete(m.model_id, m.display_name)}
+                        onClick={() => handleDelete(m)}
                         disabled={rowBusy}
                         style={{ color: "#F87171" }}
                       >

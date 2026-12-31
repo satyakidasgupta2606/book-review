@@ -142,6 +142,10 @@ class RagQueryRequest(BaseModel):
                               # ranks by similarity within that subset.
     max_passages: int | None = None  # "Max passages sent to the AI" slider (total across books,
                               # k..3x200; None = no cap).
+    chapters: dict[str, str] | None = None  # a chapter per book {file_name: chapter}, for up to
+    #                                         MAX_CHAPTER_BOOKS books; overrides `chapter` when given
+    search_type: str = "similarity"  # sidebar "Search": "similarity" | "mmr" (RETRIEVAL_SEARCH_TYPES)
+    variety_pct: int = 50            # sidebar "Variety" (MMR only), 0–100: lambda_mult = 1 - variety/100
     rerank_model: str | None = None  # "Rank passages with" dropdown:
                               # none | gemini | cohere.
                               # None/omitted = similarity order only.
@@ -193,6 +197,7 @@ class PricingScheduleEntry(BaseModel):
 
 class ModelPricingRequest(BaseModel):
     model_id: str          # technical identifier passed to init_chat_model(), e.g. "provider:model-name"
+    create: bool = False   # Add Model: refuse if this Model Id + Model Type already exists (Update sends False)
     display_name: str = "" # friendly label shown in dropdowns — falls back to model_id if blank
     model_type: str = "model"  # "model" (chat LLM, selectable in the sidebar) | "embed" | "rank" | "tts" (teacher voice)
     #                            | "read_pages" (reads scanned/handwritten PDF pages — see core/page_reader.py).

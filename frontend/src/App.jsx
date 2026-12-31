@@ -1,3 +1,4 @@
+import { SEARCH_DEFAULT, VARIETY_DEFAULT } from "./constants/retrieval";
 import { useEffect, useState } from "react";
 import { useAuth } from "./context/AuthContext";
 import AuthPage from "./pages/AuthPage";
@@ -87,6 +88,8 @@ export default function App() {
   // "default" = the model's own default, or minimal / low / medium / high.
   const [thinking, setThinking] = useState("auto");
   const [rerankModel, setRerankModel] = useState("none");
+  const [searchType, setSearchType] = useState(SEARCH_DEFAULT);   // sidebar "Search"
+  const [variety, setVariety] = useState(VARIETY_DEFAULT);        // MMR "Variety", %
   // Bumping this key forces the query pages to re-fetch their book lists
   // after an embed finishes — same effect as the Streamlit app clearing its
   // cached vectorstores/metadata and rerunning.
@@ -138,6 +141,8 @@ export default function App() {
     setMaxTokens(2048);
     setThinking("auto");
     setRerankModel("none");
+    setSearchType(SEARCH_DEFAULT);
+    setVariety(VARIETY_DEFAULT);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.email]);
 
@@ -184,6 +189,10 @@ export default function App() {
         thinkingLevels={thinkingLevels}
         rerankModel={rerankModel}
         onRerankModelChange={setRerankModel}
+        searchType={searchType}
+        onSearchTypeChange={setSearchType}
+        variety={variety}
+        onVarietyChange={setVariety}
       />
 
       <main className="main-content">
@@ -197,7 +206,7 @@ export default function App() {
 
         {tab === "add" && isAdmin && <AddBookPage onBooksChanged={bumpBooksVersion} />}
         {tab === "details" && isAdmin && <BookDetailsPage onBooksChanged={bumpBooksVersion} />}
-        {tab === "rag" && <QueryRagPage key={booksVersion} selectedModel={answerModel} lessonModel={lessonModel} thinkingMaster={thinkingMaster} retrievalK={retrievalK} maxPassages={maxPassages} onSelectedCountChange={setSelectedBookCount} maxTokens={maxTokens} rerankModel={rerankModel} thinking={thinking} thinkingLevels={thinkingLevels} onQueryComplete={bumpBalanceVersion} />}
+        {tab === "rag" && <QueryRagPage key={booksVersion} selectedModel={answerModel} lessonModel={lessonModel} thinkingMaster={thinkingMaster} retrievalK={retrievalK} maxPassages={maxPassages} onSelectedCountChange={setSelectedBookCount} maxTokens={maxTokens} rerankModel={rerankModel} searchType={searchType} variety={variety} thinking={thinking} thinkingLevels={thinkingLevels} onQueryComplete={bumpBalanceVersion} />}
         {tab === "wordcloud" && <WordCloudPage />}
         {tab === "embed" && isAdmin && <EmbedManagePage key={booksVersion} />}
         {tab === "payment" && <PaymentPage selectedModel={selectedModel} rerankModel={rerankModel} onPaymentComplete={bumpBalanceVersion} />}

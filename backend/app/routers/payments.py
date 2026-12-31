@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from app.config import (GST_PCT, MODEL_TYPES, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET,
+from app.config import (GST_PCT, MODEL_TYPE_LABELS, MODEL_TYPES, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET,
                         RAZORPAY_WEBHOOK_SECRET, READ_PAGES_MODEL_PREFIXES, REASONING_MODEL_TYPES,
                         SERVICE_CHARGE_PCT,
                         USD_TO_INR_RATE)
@@ -133,6 +133,11 @@ def upsert_pricing(body: ModelPricingRequest, user: dict = Depends(require_admin
         )
 
     db = init_firebase()
+    if body.create and get_model_pricing(db, body.model_id.strip(), body.model_type):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"“{body.model_id.strip()}” already exists as a "
+                            f"{MODEL_TYPE_LABELS.get(body.model_type, body.model_type)} — edit it in Update Model. "
+                            "The same Model Id can be added once per Model Type.")
     ok = set_model_pricing(
         db, body.model_id.strip(),
         pricing_schedule=[e.model_dump() for e in body.pricing_schedule],
@@ -149,22 +154,22 @@ def upsert_pricing(body: ModelPricingRequest, user: dict = Depends(require_admin
     # the currently-effective schedule entry into the flat input_price_usd/
     # etc. fields ModelPricing needs, guaranteeing the response matches
     # exactly what's actually stored and resolved.
-    saved = get_model_pricing(db, body.model_id.strip()) or {}
+    saved = get_model_pricing(db, body.model_id.strip(), body.model_type) or {}
     return ModelPricing(**{k: v for k, v in saved.items() if k in ModelPricing.model_fields})
 
 
 @router.delete("/pricing/{model_id}")
-def delete_pricing(model_id: str, user: dict = Depends(require_admin)):
+def delete_pricing(model_id: str, model_type: str = "model", user: dict = Depends(require_admin)):
     """Update Model tab's Delete — removes the model from the pricing
     catalog. Does NOT touch existing user token balances or payment
     history for that model — those stay as a historical record; the model
     just becomes unselectable for new purchases going forward."""
     db = init_firebase()
-    if not get_model_pricing(db, model_id):
+    if not get_model_pricing(db, model_id, model_type):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Model not found.")
-    if not delete_model_pricing(db, model_id):
+    if not delete_model_pricing(db, model_id, model_type):
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not delete model.")
-    return {"deleted": model_id}
+    return {"deleted": model_id, "model_type": model_type}
 
 
 

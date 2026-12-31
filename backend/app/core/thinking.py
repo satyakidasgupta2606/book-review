@@ -69,8 +69,11 @@ def _load() -> dict[str, dict]:
         if n["levels"] and n["parameter"]:
             by_model[r["model_id"]] = n
     # "Reasoning Model" Yes/No from Add/Update Model (None = not set)
-    flags = {m["model_id"]: m.get("reasoning") for m in list_model_pricing(db)
-             if m.get("model_type", "model") in REASONING_MODEL_TYPES and m.get("reasoning") is not None}
+    # The same Model Id can be both a Model and a Read Pages entry: the chat Model's flag wins.
+    entries = sorted((m for m in list_model_pricing(db)
+                      if m.get("model_type", "model") in REASONING_MODEL_TYPES and m.get("reasoning") is not None),
+                     key=lambda m: m.get("model_type") == "model")
+    flags = {m["model_id"]: m.get("reasoning") for m in entries}
     with _lock:
         _cache.update(at=time.time(), by_model=by_model, flags=flags)
     return by_model

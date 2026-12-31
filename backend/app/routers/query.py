@@ -6,7 +6,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.config import RETRIEVAL_K, ReviewField
+from app.config import MAX_CHAPTER_BOOKS, RETRIEVAL_K, RETRIEVAL_SEARCH_TYPES, ReviewField
 from app.core import chapter_lesson, query_engine
 from app.core.embedder import embed_query_paced, load_vectorstores, vectorstore_load_error
 from app.config import EMBEDDING_MODEL
@@ -75,16 +75,32 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
                                 f"(allowed: {', '.join(ok) or 'none'}). See Masters → Thinking Levels.")
     if body.history and len(body.history) > 20:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Too many earlier turns.")
+    if body.search_type not in RETRIEVAL_SEARCH_TYPES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"Search must be one of: {', '.join(RETRIEVAL_SEARCH_TYPES)}.")
+    if not 0 <= body.variety_pct <= 100:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Variety must be between 0 and 100.")
     if body.max_passages is not None and not (4 <= body.max_passages <= 3 * 200):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Max passages sent must be between 4 and 600.")
     if body.max_passages is not None and body.max_passages < (body.k or RETRIEVAL_K):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Max passages sent cannot be lower than Chunks pulled per Query.")
     if body.max_tokens is not None and not (1000 <= body.max_tokens <= 20000):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Max Token must be between 1,000 and 20,000.")
-    if body.chapter and len(body.books) != 1:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                           "Chapter scoping requires exactly one book to be selected — "
-                           "different books have unrelated chapter names.")
+    # A chapter per book: {file_name: chapter}. The older single `chapter` still works for one book.
+    chapter_map = {f: c.strip() for f, c in (body.chapters or {}).items() if c and c.strip()}
+    if not chapter_map and body.chapter:
+        if len(body.books) != 1:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                "Send `chapters` (a chapter per book) to scope several books to chapters.")
+        chapter_map = {body.books[0]: body.chapter}
+    if chapter_map:
+        if any(f not in body.books for f in chapter_map):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "A chapter was chosen for a book that isn't selected.")
+        if len(body.books) > MAX_CHAPTER_BOOKS:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                f"Chapters can be chosen when up to {MAX_CHAPTER_BOOKS} books are selected.")
+    if body.whole_chapter and len(chapter_map) == 1 and len(body.books) == 1:
+        body.chapter = next(iter(chapter_map.values()))
     if body.whole_chapter:
         if not body.chapter or len(body.books) != 1:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
@@ -213,9 +229,11 @@ def start_rag_query(body: RagQueryRequest, user: dict = Depends(get_current_user
                 result = query_engine.query(body.question, batch, review_meta, llm, session_id,
                                             db=db, email=user["email"], model_id=body.model,
                                             question_vector=question_vector, k=retrieval_k,
-                                            max_tokens=body.max_tokens, chapter=body.chapter,
+                                            max_tokens=body.max_tokens,
+                                            chapter={f: c for f, c in chapter_map.items() if f in batch} or None,
                                             use_google_search=use_google_search,
                                             rerank_model=body.rerank_model, service_prices=service_prices,
+                                            search_type=body.search_type, variety_pct=body.variety_pct,
                                             history=[t.model_dump() for t in (body.history or [])], search_question=search_question,
                                             thinking=_thinking_for(body.thinking, "query"),
                                             max_passages=(None if body.max_passages is None else

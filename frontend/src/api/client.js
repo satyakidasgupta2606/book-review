@@ -150,13 +150,15 @@ export const api = {
 
   // ── Query ─────────────────────────────────────────────────────────────
   startRagQuery: (question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history, lesson,
-                  thinking = "auto") =>
+                  thinking = "auto", search_type = "similarity", variety_pct = 50, chapters = null) =>
     request("/query/rag", {
       method: "POST",
       // lesson: null, or { whole_chapter, lesson_minutes, include_exercises }
       // thinking: "auto" | "default" | "minimal" | "low" | "medium" | "high"
+      // search_type: "similarity" | "mmr"; variety_pct (MMR only): 0–100
+      // chapters: {file_name: chapter} for up to 3 books (chapter: the one book's chapter, for lessons)
       body: { question, books, model, k, max_tokens, chapter, use_google_search, rerank_model, max_passages, history,
-              thinking, ...(lesson || {}) },
+              thinking, search_type, variety_pct, chapters, ...(lesson || {}) },
     }),
 
   // ── Export ────────────────────────────────────────────────────────────
@@ -232,18 +234,21 @@ export const api = {
     display_name = "",
     model_type = "model",
     billing = "token",
-    reasoning = null        // LLM models: true / false ("Reasoning Model" Yes/No)
+    reasoning = null,       // Model / Read Pages: true / false ("Reasoning Model" Yes/No)
+    create = false          // Add Model: fail if this Model Id + Model Type already exists
   ) =>
     request("/payments/pricing", {
       method: "POST",
       body: {
-        model_id, display_name, model_type, billing,
-        reasoning: model_type === "model" ? reasoning : null,
+        model_id, display_name, model_type, billing, create,
+        reasoning: (model_type === "model" || model_type === "read_pages") ? reasoning : null,
         pricing_schedule: pricing_schedule || [],
       },
     }),
-  deleteModelPricing: (model_id) =>
-    request(`/payments/pricing/${encodeURIComponent(model_id)}`, { method: "DELETE" }),
+  // An entry is unique by Model Id + Model Type, so delete names both.
+  deleteModelPricing: (model_id, model_type = "model") =>
+    request(`/payments/pricing/${encodeURIComponent(model_id)}?model_type=${encodeURIComponent(model_type)}`,
+            { method: "DELETE" }),
   createCheckout: (amount_usd) =>
     request("/payments/checkout", { method: "POST", body: { amount_usd } }),
   verifyPayment: (order_id, payment_id, signature) =>

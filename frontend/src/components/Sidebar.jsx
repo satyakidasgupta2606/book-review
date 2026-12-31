@@ -1,3 +1,4 @@
+import { SEARCH_TYPES } from "../constants/retrieval";
 import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api/client";
@@ -10,7 +11,7 @@ const inr = (usd, rate) => {
   return `₹${v.toLocaleString("en-IN", { minimumFractionDigits: v >= 0.01 || v === 0 ? 2 : 4, maximumFractionDigits: v >= 0.01 || v === 0 ? 2 : 4 })}`;
 };
 
-export default function Sidebar({ model, onModelChange, modelsVersion, balanceRefreshKey, retrievalK, onRetrievalKChange, maxPassages, onMaxPassagesChange, selectedBookCount, maxTokens, onMaxTokensChange, rerankModel, onRerankModelChange, thinking, onThinkingChange, thinkingLevels = [] }) {
+export default function Sidebar({ model, onModelChange, modelsVersion, balanceRefreshKey, retrievalK, onRetrievalKChange, maxPassages, onMaxPassagesChange, selectedBookCount, maxTokens, onMaxTokensChange, rerankModel, onRerankModelChange, searchType = "similarity", onSearchTypeChange, variety = 50, onVarietyChange, thinking, onThinkingChange, thinkingLevels = [] }) {
   const { user, logout } = useAuth();
   const [tokenUsage, setTokenUsage] = useState(null);
   const [showTokens, setShowTokens] = useState(true);
@@ -42,7 +43,7 @@ export default function Sidebar({ model, onModelChange, modelsVersion, balanceRe
       const all = await api.getPricing();
       const rows = all.filter((m) => (m.model_type || "model") === "model");
       let ranks = [];
-      try { ranks = await api.getRankOptions(); } catch { /* dropdown just shows "Similarity only" */ }
+      try { ranks = await api.getRankOptions(); } catch { /* dropdown just shows "No re-ranking" */ }
       setModels(rows);
       setRankModels(ranks);
       if (rerankModel !== "none" && !ranks.some((m) => m.model_id === rerankModel && m.available)) onRerankModelChange("none");
@@ -228,6 +229,40 @@ export default function Sidebar({ model, onModelChange, modelsVersion, balanceRe
           ⚠️ Higher number of chunks, more token used
         </div>
       </div>
+
+      <div style={{ marginTop: 14 }}>
+        <label style={{ margin: 0 }}>Search</label>
+        <select value={searchType} onChange={(e) => onSearchTypeChange(e.target.value)} style={{ marginTop: 4 }}>
+          {SEARCH_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+        </select>
+        <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 4 }}>
+          {SEARCH_TYPES.find((t) => t.value === searchType)?.help}
+        </div>
+      </div>
+
+      {searchType === "mmr" && (
+        <div style={{ marginTop: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <label htmlFor="mmr-variety" style={{ margin: 0 }}>Variety</label>
+            <span
+              title="How different the chosen chunks should be from each other. 0 = only the closest chunks (like Similarity); 100 = as varied as possible, even if less close. 50 balances the two."
+              style={{
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                width: 15, height: 15, borderRadius: "50%", border: "1px solid #4A5568",
+                color: "#7A8FA6", fontSize: "0.68rem", cursor: "help", flexShrink: 0,
+              }}
+            >
+              ?
+            </span>
+          </div>
+          <div style={{ textAlign: "center", fontWeight: 700, color: "#F97316", fontSize: "0.9rem" }}>{variety}</div>
+          <input id="mmr-variety" type="range" min={0} max={100} step={5} value={variety}
+                 onChange={(e) => onVarietyChange(Number(e.target.value))} style={{ width: "100%" }} />
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "#4A5568" }}>
+            <span>0</span><span>100</span>
+          </div>
+        </div>
+      )}
 
       <div style={{ marginTop: 14 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>

@@ -428,13 +428,11 @@ export default function BookDetailsPage({ onBooksChanged }) {
                   }}
                 >
                   <span style={{ color: "#7A8FA6", width: 12 }}>{isOpen ? "▾" : "▸"}</span>
-                  <span style={{ color: "#FF6B00", fontWeight: 600 }}>📖 {b.title || b.file_name}</span>
+                  <span style={{ color: "#FF6B00", fontWeight: 600 }} title={b.file_name}>📖 {b.title || b.file_name}</span>
                   <span style={{ color: "#4A5568" }}>|</span>
                   <span>✍️ {b.author || "Unknown"}</span>
                   <span style={{ color: "#4A5568" }}>|</span>
                   <span style={{ color: "#7A8FA6" }}>📅 {b.date || "Unknown"}</span>
-                  <span style={{ color: "#4A5568" }}>|</span>
-                  <span style={{ color: "#7A8FA6" }}>📄 {b.file_name}</span>
                   <span style={{ color: "#4A5568" }}>|</span>
                   <span style={{ color: "#7A8FA6" }}>🧩 {b.chunk_count ?? 0} chunk(s)</span>
                 </div>

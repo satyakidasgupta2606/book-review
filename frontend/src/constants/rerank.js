@@ -1,7 +1,7 @@
 // "Rank passages with": "none" plus every Rank entry an admin added in Masters (Add Model →
 // Model Type: Rank). The value sent to the API as rerank_model is that entry's model_id.
 export const RERANK_NONE = {
-  value: "none", label: "Similarity only (no re-ranking)",
+  value: "none", label: "No re-ranking",
   help: "Uses the search order as-is. Fastest, no extra cost.",
 };
 export function rankHelp(modelId) {

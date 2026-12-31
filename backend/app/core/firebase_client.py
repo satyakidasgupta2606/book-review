@@ -570,16 +570,33 @@ def list_model_pricing(db) -> list[dict]:
         return []
 
 
-def get_model_pricing(db, model_id: str) -> dict | None:
+def _find_pricing_doc(db, model_id: str, model_type: str):
+    """The Firestore doc of one model entry, or None. An entry is unique by Model Id AND Model Type
+    (the same model can be both a chat Model and a Read Pages model). Chat models live at the plain
+    id; other types at "<type>__<id>". Entries of other types saved before this rule sit at the
+    plain id too, so that one is used when its stored type matches."""
+    col = db.collection(COLLECTION_MODEL_PRICING)
+    if model_type != "model":
+        doc = col.document(_pricing_doc_id(model_id, model_type)).get()
+        if doc.exists:
+            return doc
+    doc = col.document(_pricing_doc_id(model_id)).get()
+    if doc.exists and (doc.to_dict() or {}).get("model_type", "model") == model_type:
+        return doc
+    return None
+
+
+def get_model_pricing(db, model_id: str, model_type: str = "model") -> dict | None:
+    """The entry for this Model Id of this Model Type (default: the chat model)."""
     if db is None:
         return None
     try:
-        doc = db.collection(COLLECTION_MODEL_PRICING).document(_pricing_doc_id(model_id)).get()
-        if not doc.exists:
+        doc = _find_pricing_doc(db, model_id, model_type)
+        if doc is None:
             return None
         return _with_resolved_pricing(doc.to_dict() or {})
     except Exception:
-        logger.exception("get_model_pricing failed for %s", model_id)
+        logger.exception("get_model_pricing failed for %s (%s)", model_id, model_type)
         return None
 
 
@@ -590,7 +607,16 @@ def set_model_pricing(db, model_id: str, pricing_schedule: list[dict],
     if db is None:
         return False
     try:
-        db.collection(COLLECTION_MODEL_PRICING).document(_pricing_doc_id(model_id)).set({
+        col = db.collection(COLLECTION_MODEL_PRICING)
+        plain = col.document(_pricing_doc_id(model_id))
+        old = plain.get()
+        old_type = (old.to_dict() or {}).get("model_type", "model") if old.exists else None
+        if model_type == "model" and old_type not in (None, "model"):
+            # The plain id holds an older entry of another type: move it to its own id first.
+            col.document(_pricing_doc_id(model_id, old_type)).set(old.to_dict())
+        elif model_type != "model" and old_type == model_type:
+            plain.delete()      # this entry moves from the plain id to "<type>__<id>"
+        col.document(_pricing_doc_id(model_id, model_type)).set({
             "model_id": model_id,
             "display_name": display_name or model_id,
             "model_type": model_type,
@@ -603,23 +629,28 @@ def set_model_pricing(db, model_id: str, pricing_schedule: list[dict],
         })
         return True
     except Exception:
-        logger.exception("set_model_pricing failed for %s", model_id)
+        logger.exception("set_model_pricing failed for %s (%s)", model_id, model_type)
         return False
 
 
-def delete_model_pricing(db, model_id: str) -> bool:
+def delete_model_pricing(db, model_id: str, model_type: str = "model") -> bool:
     if db is None:
         return False
     try:
-        db.collection(COLLECTION_MODEL_PRICING).document(_pricing_doc_id(model_id)).delete()
+        doc = _find_pricing_doc(db, model_id, model_type)
+        if doc is not None:
+            doc.reference.delete()
         return True
     except Exception:
-        logger.exception("delete_model_pricing failed for %s", model_id)
+        logger.exception("delete_model_pricing failed for %s (%s)", model_id, model_type)
         return False
 
 
-def _pricing_doc_id(model_id: str) -> str:
-    return model_id.replace("/", "_").replace(".", "_").replace(":", "_").replace(" ", "_")
+def _pricing_doc_id(model_id: str, model_type: str = "model") -> str:
+    """Firestore doc id of a model entry: the plain id for chat models (and thinking levels),
+    "<type>__<id>" for other Model Types."""
+    plain = model_id.replace("/", "_").replace(".", "_").replace(":", "_").replace(" ", "_")
+    return plain if model_type == "model" else f"{model_type}__{plain}"
 
 
 # ─── Payment history ────────────────────────────────────────────────────────────

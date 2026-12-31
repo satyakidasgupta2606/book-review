@@ -137,6 +137,8 @@ BOOK_CHUNK_OVERLAP_MAX_SHARE = 0.5   # overlap may be at most this share of the 
 
 # ── Model types (Masters → Add Model) ──
 MODEL_TYPES = ("model", "embed", "rank", "tts", "read_pages")
+MODEL_TYPE_LABELS = {"model": "Model", "embed": "Embed", "rank": "Rank", "tts": "Voice (TTS)",
+                     "read_pages": "Read Pages"}   # names shown in messages
 REASONING_MODEL_TYPES = ("model", "read_pages")   # types that have "Reasoning Model" and Thinking Levels
 READ_PAGES_MODEL_PREFIXES = ("google_genai:", "openai:")   # providers whose models read images
 
@@ -187,6 +189,18 @@ INDEX_WINDOW_LINES      = 40
 INDEX_PAGE_NUMBER_SHARE = 0.5
 INDEX_MIN_LINES         = 80
 RETRIEVAL_K       = 3
+# Search type (sidebar "Search"): "similarity" = the chunks closest to the question;
+# "mmr" = Maximal Marginal Relevance: chunks close to the question but unlike each other, picked
+# from a wider pool. Variety (0–100 %) is MMR's lambda_mult = 1 - variety/100 (50 % = 0.5).
+# Chapters can be chosen for up to this many books in one question (Ask LLM, one chapter per book).
+MAX_CHAPTER_BOOKS       = 3
+RETRIEVAL_SEARCH_TYPES  = ("similarity", "mmr")
+RETRIEVAL_SEARCH_DEFAULT = "similarity"
+MMR_VARIETY_DEFAULT_PCT = 50
+# MMR's wider pool per book: max(N, min(MAX, max(MIN, N × MULTIPLIER))), N = chunks pulled per book.
+MMR_FETCH_MULTIPLIER    = 4
+MMR_FETCH_MIN_COUNT     = 20
+MMR_FETCH_MAX_COUNT     = 400
 # Optional relevance cutoff on top of RETRIEVAL_K — without this, FAISS
 # always pads out to exactly k results by pulling in progressively
 # less-relevant chunks once the genuinely-relevant ones run out, since

@@ -1,3 +1,4 @@
+import { MAX_CHAPTER_BOOKS } from "../constants/retrieval";
 import { useEffect, useRef, useState } from "react";
 import { effectiveMaxPassages } from "../constants/rerank";
 import { api, pollJob } from "../api/client";
@@ -20,7 +21,7 @@ function PromptFootnote({ lesson, chapter, webSearch, remember }) {
         <p style={{ margin: "0 0 6px" }}>
           {lesson
             ? <>Now: a <b>whole chapter lesson</b> on “{chapter}”.</>
-            : <>Now: an ordinary question{chapter ? <> on the chapter “{chapter}”</> : " across the selected books"}
+            : <>Now: an ordinary question{chapter ? <> on {chapter.includes(";") ? "the chapters" : "the chapter"} “{chapter}”</> : " across the selected books"}
                 {webSearch ? ", with web search" : ""}{remember ? ", remembering this conversation" : ""}.</>}
         </p>
         <ul style={{ margin: 0, paddingLeft: 18 }}>
@@ -29,7 +30,7 @@ function PromptFootnote({ lesson, chapter, webSearch, remember }) {
             question (how many, and how they are searched and ranked, is set in Retrieval settings). It sends
             those passages and your question to the model chosen in the side panel, which answers from them
             and lists them as Sources. Choosing a chapter limits the search to that chapter and makes the
-            answer explain like a teacher.
+            answer explain like a teacher; with up to 3 books, each book can have its own chapter.
           </li>
           <li style={li}>
             <b>Whole chapter lesson (every section, in book order).</b> No search and no ranking: the app
@@ -61,13 +62,14 @@ function PromptFootnote({ lesson, chapter, webSearch, remember }) {
   );
 }
 
-export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaster = {}, retrievalK, maxPassages, onSelectedCountChange, maxTokens, rerankModel, thinking = "auto", thinkingLevels = [], onQueryComplete }) {
+export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaster = {}, retrievalK, maxPassages, onSelectedCountChange, maxTokens, rerankModel, searchType = "similarity", variety = 50, thinking = "auto", thinkingLevels = [], onQueryComplete }) {
   const { user } = useAuth();
   const isAdmin = user?.admin === "Y";
   const [books, setBooks] = useState([]);
   const [selected, setSelected] = useState([]);
   useEffect(() => { onSelectedCountChange?.(selected.length); }, [selected.length]);  // eslint-disable-line react-hooks/exhaustive-deps
-  const [chapter, setChapter] = useState("");
+  // Chapter per selected book ({file_name: chapter name}); chosen for up to MAX_CHAPTER_BOOKS books.
+  const [chapters, setChapters] = useState({});
   // The conversation, oldest first: [{id, question, status: running|done|error, progress, lastProgress,
   // result, error, chapter, books}]. With "Remember earlier questions" on, the last 5 answered turns
   // are sent back with each new question.
@@ -186,22 +188,33 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
     };
   }, []);
 
-  // Chapters are per-book — only meaningful (and only shown) when exactly
-  // one book is selected and it actually has chapters defined (see Part 1's
-  // Add Book "Chapters" fields). Reset whenever the book selection changes,
-  // since a different book has entirely different (or no) chapters.
+  // Chapters are per book (Add Book's "Chapters"), so each selected book has its own dropdown,
+  // for up to MAX_CHAPTER_BOOKS books. When the selection changes, keep the chapters of books
+  // that are still selected and drop the rest.
   useEffect(() => {
-    setChapter("");
-    setUseGoogleSearch(false);
+    setChapters((prev) => Object.fromEntries(Object.entries(prev).filter(([f]) => selected.includes(f))));
     setHistoryExpanded(false);
   }, [selected]);
+
+  // The single book's chapter (Whole chapter lesson needs exactly one book and one chapter).
+  const chapter = selected.length === 1 ? (chapters[selected[0]] || "") : "";
+  const chapterBooks = selected.length <= MAX_CHAPTER_BOOKS
+    ? selected.map((f) => books.find((b) => b.file_name === f)).filter((b) => b?.chapters?.length) : [];
+  const chosenChapters = Object.fromEntries(
+    Object.entries(chapters).filter(([f, c]) => c && chapterBooks.some((b) => b.file_name === f)));
+  const anyChapter = Object.keys(chosenChapters).length > 0;
+  const chapterLabel = Object.entries(chosenChapters).map(([f, c]) => {
+    const b = books.find((x) => x.file_name === f);
+    return selected.length > 1 ? `${c} (${b?.title || f})` : c;
+  }).join("; ");
 
   // External sourcing only ever applies alongside a chapter selection (the
   // "AI teacher" experience specifically) AND a Gemini model — the option
   // is hidden entirely rather than shown-and-silently-ignored otherwise.
   useEffect(() => {
-    if (!chapter) { setUseGoogleSearch(false); setWholeChapter(false); }
-  }, [chapter]);
+    if (!anyChapter) setUseGoogleSearch(false);
+    if (!chapter) setWholeChapter(false);
+  }, [chapter, anyChapter]);
 
   // Saved analyses for whichever book(s) are currently selected — shown
   // regardless of admin status (anyone can see past questions + PDFs),
@@ -220,8 +233,6 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
     return () => { cancelled = true; };
   }, [selected]);
 
-  const selectedBookChapters =
-    selected.length === 1 ? books.find((b) => b.file_name === selected[0])?.chapters || [] : [];
   const isGeminiModel = (selectedModel || "").startsWith("google_genai:");
 
   // Whole chapter lesson: fill the question box with a ready-made teaching prompt.
@@ -277,7 +288,8 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
       : null;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setMessages((prev) => [...prev, { id, question: q, status: "running", progress: null, lastProgress: null,
-                                      chapter: chapter || "", books: [...selected] }]);
+                                      chapter: chosenChapters[selected[0]] || "", chapterLabel,
+                                      hasChapter: anyChapter, books: [...selected] }]);
     setQuestion("");
     try {
       const lesson = Boolean(chapter && wholeChapter);
@@ -286,13 +298,15 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
       const levelsForCall = thinkingMaster[modelForCall] || [];
       const wanted = lesson && lessonThinking !== "sidebar" ? lessonThinking : thinking;
       const started = await api.startRagQuery(
-        q, selected, modelForCall, retrievalK, maxTokens, chapter || null, lesson ? false : useGoogleSearch, rerankModel,
+        q, selected, modelForCall, retrievalK, maxTokens, chapter || null,
+        lesson ? false : (anyChapter && useGoogleSearch), rerankModel,
         selected.length > 1 ? effectiveMaxPassages(maxPassages, retrievalK, selected.length) : null,
         lesson ? null : history,
         lesson ? { whole_chapter: true, lesson_minutes: Number(lessonMinutes) || 30,
                    include_exercises: includeExercises } : null,
         // A level this model doesn't have (e.g. side-panel "High" on a non-reasoning model) → Auto.
         ["auto", "default"].includes(wanted) || levelsForCall.includes(wanted) ? wanted : "auto",
+        searchType, variety, anyChapter ? chosenChapters : null,
       );
       const finished = await pollJob(started.id, (j) => {
         // lastProgress survives the switch to a terminal (error/done) status — otherwise the
@@ -771,19 +785,32 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
         </div>
       )}
 
-      {selectedBookChapters.length > 0 && (
+      {chapterBooks.length > 0 && (
         <div style={{ marginTop: 10 }}>
-          <label style={{ margin: 0 }}>Chapter (optional)</label>
-          <select value={chapter} onChange={(e) => setChapter(e.target.value)}>
-            <option value="">— Whole book (no chapter scoping) —</option>
-            {selectedBookChapters.map((c) => (
-              <option key={c.name} value={c.name}>{c.name}</option>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 14 }}>
+            {chapterBooks.map((b) => (
+              <div key={b.file_name} style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <label style={{ margin: 0 }}>
+                  {selected.length > 1 ? <>Chapter — {b.title || b.file_name} (optional)</> : "Chapter (optional)"}
+                </label>
+                <select value={chapters[b.file_name] || ""}
+                        onChange={(e) => setChapters((prev) => ({ ...prev, [b.file_name]: e.target.value }))}>
+                  <option value="">— Whole book (no chapter scoping) —</option>
+                  {b.chapters.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                </select>
+              </div>
             ))}
-          </select>
-          <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 4 }}>
-            Leave unselected for today's usual whole-book search. Pick a chapter to confine retrieval to just
-            that chapter's content, and switch to an explanatory teaching style.
           </div>
+          <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 4 }}>
+            Leave unselected for today's usual whole-book search. Pick a chapter to confine that book's search
+            to the chapter's content, and switch to an explanatory teaching style.
+            {selected.length > 1 && " With several books, each book is searched in its own chosen chapter (or whole, if none)."}
+          </div>
+        </div>
+      )}
+      {selected.length > MAX_CHAPTER_BOOKS && selected.some((f) => books.find((b) => b.file_name === f)?.chapters?.length) && (
+        <div style={{ fontSize: "0.72rem", color: "#7A8FA6", marginTop: 10 }}>
+          Chapters can be chosen when up to {MAX_CHAPTER_BOOKS} books are selected.
         </div>
       )}
 
@@ -839,7 +866,7 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
         </div>
       )}
 
-      {chapter && !wholeChapter && isGeminiModel && isAdmin && (
+      {anyChapter && !wholeChapter && isGeminiModel && isAdmin && (
         <div className="checkbox-row" style={{ marginTop: 10 }}>
           <input
             type="checkbox"
@@ -852,7 +879,7 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
           </label>
         </div>
       )}
-      {chapter && !wholeChapter && isAdmin && useGoogleSearch && (
+      {anyChapter && !wholeChapter && isAdmin && useGoogleSearch && (
         <div className="embed-status-warn" style={{ marginTop: 6, fontSize: "0.75rem" }}>
           ⚠️ This uses Google Search grounding, billed separately by Google on top of normal token costs.
           This is NOT deducted from your credit balance — the cost isn't tracked by this app. It can find
@@ -968,7 +995,7 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                           title="A summary of how the model reasoned (written by the model; not its full internal thinking)"
                           onClick={() => setDebugView({ id: m.id, type: "reasoning" })}>🧠 Reasoning</button>
                       )}
-                      {m.chapter && (
+                      {(m.hasChapter || m.chapter) && (
                         <button className="btn btn-secondary" style={{ padding: "4px 12px", fontSize: "0.78rem" }}
                           onClick={() => handleListen(m.id, m.result.answer)}>
                           {speakingId === m.id ? "⏹️ Stop" : "🔊 Listen"}
@@ -1042,8 +1069,8 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
             </button>
           </div>
         </div>
-        <PromptFootnote lesson={Boolean(chapter && wholeChapter)} chapter={chapter}
-                        webSearch={Boolean(chapter && !wholeChapter && useGoogleSearch)} remember={remember} />
+        <PromptFootnote lesson={Boolean(chapter && wholeChapter)} chapter={chapterLabel}
+                        webSearch={Boolean(anyChapter && !wholeChapter && useGoogleSearch)} remember={remember} />
       </div>
 
       {/* ── Prompt / Passages popup ─────────────────────────────────── */}

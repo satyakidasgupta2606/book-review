@@ -16,7 +16,9 @@ from typing import Any
 
 from langchain_community.vectorstores import FAISS
 
-from app.config import HISTORY_MAX_TURNS, HISTORY_TURNS_IN_FULL, RERANK_PASSAGE_CHARS, RETRIEVAL_K, RETRIEVAL_SCORE_LOG_PATH, RETRIEVAL_SCORE_THRESHOLD, ReviewField, THINKING_LEVELS
+from app.config import (HISTORY_MAX_TURNS, HISTORY_TURNS_IN_FULL, MMR_FETCH_MAX_COUNT, MMR_FETCH_MIN_COUNT,
+                        MMR_FETCH_MULTIPLIER, MMR_VARIETY_DEFAULT_PCT, RERANK_PASSAGE_CHARS, RETRIEVAL_K,
+                        RETRIEVAL_SCORE_LOG_PATH, RETRIEVAL_SCORE_THRESHOLD, ReviewField, THINKING_LEVELS)
 from app.core.embedder import embed_query_paced, _is_rate_limit_error
 from app.core.answer_formatting import QUOTE_RE, SECTION_RE, TITLE_RE, strip_markdown_syntax
 from app.core.firebase_client import charge_wallet, save_grounding_citations
@@ -109,6 +111,12 @@ Latest question: {question}
 """
 
 
+def mmr_pool_size(n: int) -> int:
+    """How many candidates MMR chooses its n chunks from (per book): N × MMR_FETCH_MULTIPLIER,
+    kept between MMR_FETCH_MIN_COUNT and MMR_FETCH_MAX_COUNT, and never fewer than n."""
+    return max(n, min(MMR_FETCH_MAX_COUNT, max(MMR_FETCH_MIN_COUNT, n * MMR_FETCH_MULTIPLIER)))
+
+
 def rewrite_search_query(llm, question: str, history: list[dict] | None, session_id: str,
                          db=None, email: str | None = None, model_id: str | None = None) -> str:
     """The question to SEARCH with. Without history it is the question itself (no AI call). With
@@ -186,7 +194,7 @@ Write in plain text only — no markdown syntax (no asterisks for bold/italic, n
 _TEACHER_USER_TEMPLATE = """\
 The student asks: {question}
 
-(This question is scoped to one chapter: "{chapter}")
+(This question is scoped to {chapter})
 
 Chapter Excerpts:
 {context}
@@ -300,12 +308,18 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
           llm: Any, session_id: str, k: int = RETRIEVAL_K,
           db=None, email: str | None = None, model_id: str | None = None,
           question_vector: list[float] | None = None, max_tokens: int | None = None,
-          chapter: str | None = None, use_google_search: bool = False,
+          chapter: str | dict[str, str] | None = None, use_google_search: bool = False,
           rerank_model: str | None = None, service_prices: dict | None = None,
           max_passages: int | None = None, history: list[dict] | None = None,
-          search_question: str | None = None, thinking: str | None = None) -> dict:
+          search_question: str | None = None, thinking: str | None = None,
+          search_type: str = "similarity", variety_pct: int = MMR_VARIETY_DEFAULT_PCT) -> dict:
     """
     thinking (optional) — Gemini thinking level for the answer call (None = model default).
+
+    search_type — "similarity" (default): the k chunks closest to the question, per book.
+    "mmr": Maximal Marginal Relevance — k chunks close to the question but unlike each other,
+    picked from a wider pool (mmr_pool_size); variety_pct sets the balance
+    (lambda_mult = 1 - variety_pct/100: 0 % = pure relevance, 100 % = most varied).
 
     rerank_model (optional) — the Masters Rank model id picked in "Rank passages with". None or
     "none" (default): today's exact behaviour. Otherwise FAISS pulls a larger
@@ -316,7 +330,8 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
     shown with 2+ books) go to the LLM. Reranker failures fall back to
     similarity order and never fail the query (see app/core/reranker.py).
 
-    chapter (optional) — Part 3 of the "AI teacher" chapter feature.
+    chapter (optional) — Part 3 of the "AI teacher" chapter feature. One chapter name for every
+    book, or {file_name: chapter} — a chapter per book (books missing from it are searched whole).
     None (default): today's exact behavior, completely untouched — plain
     top-k similarity search across the whole book. A chapter name:
     retrieval filters to that chapter's tagged chunks FIRST, then ranks by
@@ -364,8 +379,11 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
     keep_n = k   # chunks pulled per book ("Chunks pulled per Query")
 
     for file_name, vs in vectorstores.items():
+        # chapter: one name for every book, or {file_name: chapter} (a chapter per book; a book
+        # missing from it is searched whole).
+        book_chapter = chapter.get(file_name) if isinstance(chapter, dict) else chapter
         try:
-            if chapter:
+            if book_chapter:
                 # Retrieve EVERYTHING in this book's index (a flat FAISS
                 # index already scores every vector regardless of k — see
                 # earlier project discussion), so no chapter-matching
@@ -382,10 +400,19 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
             # Always fetches k regardless of relevance; RETRIEVAL_SCORE_THRESHOLD
             # (if set) then drops any that scored worse than "good enough",
             # rather than always padding out to exactly k with filler.
-            scored_docs = vs.similarity_search_with_score_by_vector(question_vector, k=search_k)
-            if chapter:
-                scored_docs = [(doc, score) for doc, score in scored_docs
-                              if doc.metadata.get("chapter") == chapter][:keep_n]
+            if search_type == "mmr":
+                # MMR picks keep_n varied chunks from a wider pool. With a chapter, the pool is the
+                # whole index filtered to that chapter, so chapter chunks outside the unfiltered top
+                # results still count (the same filter-then-rank idea as below).
+                fetch_k = search_k if book_chapter else mmr_pool_size(keep_n)
+                scored_docs = vs.max_marginal_relevance_search_with_score_by_vector(
+                    question_vector, k=keep_n, fetch_k=fetch_k, lambda_mult=1 - variety_pct / 100,
+                    filter={"chapter": book_chapter} if book_chapter else None)
+            else:
+                scored_docs = vs.similarity_search_with_score_by_vector(question_vector, k=search_k)
+                if book_chapter:
+                    scored_docs = [(doc, score) for doc, score in scored_docs
+                                  if doc.metadata.get("chapter") == book_chapter][:keep_n]
             for doc, score in scored_docs:
                 # FAISS returns scores as numpy.float32, not a native
                 # Python float — Pydantic's JSON serializer has no idea
@@ -481,8 +508,14 @@ def query(question: str, vectorstores: dict[str, FAISS], review_meta: list[dict]
     grounding_will_apply = use_google_search and bool(chapter) and is_gemini
 
     if chapter:
+        if isinstance(chapter, dict):
+            names = [(meta_by_file.get(f, {}).get(ReviewField.TITLE) or f, c) for f, c in chapter.items()]
+            scope = (f'one chapter: "{names[0][1]}"' if len(names) == 1 else
+                     "these chapters, one per book: " + "; ".join(f'"{c}" ({t})' for t, c in names))
+        else:
+            scope = f'one chapter: "{chapter}"'
         prompt = f"{_TEACHER_SYSTEM_PROMPT}\n\n" + format_history(history) + _TEACHER_USER_TEMPLATE.format(
-            question=question, chapter=chapter,
+            question=question, chapter=scope,
             context="\n\n---\n\n".join(context_parts),
             grounding_note=_GROUNDING_NOTE if grounding_will_apply else "",
         )
