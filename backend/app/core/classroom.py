@@ -126,6 +126,11 @@ class Classroom:
     lecture_index_path: str = ""
     lecture_indexed_at: str = ""
     retrieval_note: str = ""      # shown to the teacher: what the last round searched, or why it fell back
+    exam: dict | None = None      # 📝 the class's exam, if the teacher started one (see core/exam.py)
+    board: list = field(default_factory=list)   # 🧑‍🏫 board items [{id, kind, title, points|latex, t, live?}]
+    board_v: int = 0              # changes whenever the board does; clients fetch it only then
+    video: dict | None = None     # 📺 a board video the teacher is showing to everyone (see video_control)
+    videos_shown: list = field(default_factory=list)   # board videos already opened (auto-play opens each once)
 
 
 _classes: dict[str, Classroom] = {}
@@ -266,6 +271,69 @@ def update_settings(room: Classroom, thinking: str | None = "keep", batch: bool 
                 "material_effective": effective_material(room), "changed": changes}
 
 
+def write_on_board(room: Classroom, item: dict) -> dict:
+    """The teacher's own board item: shown from the current point of the lecture onwards."""
+    from app.core import board as board_mod
+    cue = board_mod._clean({**item, "id": None})
+    if not cue:
+        raise ClassroomError("Write a formula, or a title or a point.")
+    with _lock:
+        if room.status == "ended":
+            raise ClassroomError("The class has ended.")
+        cue.update(t=round(_current_position(room), 1), live=True)
+        cue.pop("anchor", None)
+        room.board.append(cue)
+        room.board.sort(key=lambda c: c.get("t", 0))
+        room.board_v += 1
+    return cue
+
+
+def remove_from_board(room: Classroom, cue_id: str) -> None:
+    with _lock:
+        before = len(room.board)
+        room.board = [c for c in room.board if c.get("id") != cue_id]
+        if len(room.board) == before:
+            raise ClassroomError("That board item is gone.", 404)
+        room.board_v += 1
+
+
+def video_control(room: Classroom, action: str, cue_id: str = "", position: float | None = None,
+                  autoplay: bool = False) -> None:
+    """📺 The teacher shows a board video to the class, mirrored like the lecture:
+    open (pauses the lecture) / play / pause / seek / sync (heartbeat) / close."""
+    with _lock:
+        if room.status == "ended":
+            raise ClassroomError("The class has ended.")
+        if action == "open":
+            cue = next((c for c in room.board if c.get("id") == cue_id and c.get("kind") == "video"
+                        and c.get("video_id")), None)
+            if not cue:
+                raise ClassroomError("That video isn't on the board.", 404)
+            if room.playing:
+                _set_playback(room, False)
+            room.video = {"cue_id": cue_id, "video_id": cue["video_id"], "title": cue.get("title", ""),
+                          "channel": cue.get("channel", ""), "seconds": cue.get("seconds", 0),
+                          "playing": bool(autoplay), "position": float(cue.get("start") or 0), "updated_at": _now()}
+            if cue_id not in room.videos_shown:
+                room.videos_shown.append(cue_id)
+            _add_message(room, "system", f"📺 The teacher is showing a video: {cue.get('title', '')}.")
+            return
+        v = room.video
+        if not v:
+            raise ClassroomError("No video is open.", 409)
+        if action == "close":
+            room.video = None
+            _add_message(room, "system", "📺 Back to the lecture.")
+            return
+        if action not in ("play", "pause", "seek", "sync"):
+            raise ClassroomError("Unknown action.")
+        cur = v["position"] + (_now() - v["updated_at"] if v["playing"] else 0.0)
+        v["position"] = max(0.0, float(position)) if position is not None else cur
+        v["playing"] = action == "play" or (action in ("seek", "sync") and v["playing"])
+        v["updated_at"] = _now()
+        room.last_activity = v["updated_at"]
+
+
 def control(room: Classroom, action: str, position: float | None) -> None:
     """play / pause / seek / sync (heartbeat) / ended — from the teacher's player."""
     trigger = False
@@ -381,7 +449,9 @@ def ask(room: Classroom, student: Student, text: str, limit: bool = True) -> dic
 
 # ── state for polling ──────────────────────────────────────────────────────
 
-def state(room: Classroom, since: int = 0, teacher: bool = False) -> dict[str, Any]:
+def state(room: Classroom, since: int = 0, teacher: bool = False, student_id: str = "",
+          board_v: int = -1) -> dict[str, Any]:
+    from app.core import exam as _exam
     with _lock:
         out = {
             "code": room.code, "title": room.title, "book_title": room.book_title,
@@ -395,6 +465,12 @@ def state(room: Classroom, since: int = 0, teacher: bool = False) -> dict[str, A
             "messages": [m if teacher else {k: v for k, v in m.items() if k != "usage"}
                          for m in room.messages if m["seq"] > since],
             "last_seq": room.seq,
+            "exam": _exam.view(room, student_id=student_id, teacher=teacher),
+            "board_v": room.board_v,
+            "video": dict(room.video) if room.video else None,
+            "videos_shown": list(room.videos_shown),
+            # The board only when the client's copy is out of date (it can be long).
+            **({"board": list(room.board)} if board_v != room.board_v else {}),
         }
         if teacher:
             out["students"] = [{"id": s.id, "name": s.name, "online": _now() - s.last_seen < 20}

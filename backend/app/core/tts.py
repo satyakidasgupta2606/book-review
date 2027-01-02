@@ -266,7 +266,7 @@ def synthesise_mp3(parts: list[dict], model: str, part_store, voice: str = TTS_V
 
     on_chunk_done(done, total, input_tokens, output_tokens) is called after each piece,
     including saved ones (with 0 tokens), so progress counts from where it left off.
-    Returns {mp3, seconds, input_tokens, output_tokens, chunks, reused}.
+    Returns {mp3, marks, seconds, input_tokens, output_tokens, chunks, reused}.
     """
     if not parts:
         raise TtsError("There is no text to read.")
@@ -330,8 +330,11 @@ def synthesise_mp3(parts: list[dict], model: str, part_store, voice: str = TTS_V
 
     # MP3 frames are independent, so the pieces can simply be joined end to end.
     mp3_all = b"".join(r for r in results if r)
+    # [characters, seconds] of each part, in order: lets the class board time items exactly.
+    marks = [[len(p["text"]), round(_mp3_seconds(results[p["index"]]), 2)] for p in parts if results[p["index"]]]
     return {
         "mp3": mp3_all,
+        "marks": marks,
         "seconds": round(_mp3_seconds(mp3_all), 1),
         "input_tokens": totals["in"],
         "output_tokens": totals["out"],

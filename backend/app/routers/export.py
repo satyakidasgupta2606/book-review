@@ -29,7 +29,7 @@ from app.core.firebase_client import (
 from app.core.token_tracker import log_usage
 from app.jobs import create_job, get_job, run_in_background, update_progress
 from app.core.pdf_export import generate_response_pdf
-from app.config import ReviewField
+from app.config import SAVED_ANALYSIS_KINDS, ReviewField
 from app.deps import get_current_user, get_session_id, require_admin
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,8 @@ class SaveAnalysisRequest(BaseModel):
     # The chapter the query was confined to (Whole chapter lesson or a chapter pick), so a class
     # can limit its book search to that chapter.
     chapter: str | None = None
+    # "query" → Saved Queries; "questions" → Saved Questions (the ❓ Questions button's question sets).
+    kind: str = "query"
 
 
 @router.post("/save-analysis")
@@ -105,6 +107,9 @@ def save_analysis(body: SaveAnalysisRequest, user: dict = Depends(require_admin)
     """
     if not body.books:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No book was selected for this query.")
+    if body.kind not in SAVED_ANALYSIS_KINDS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"kind must be one of: {', '.join(SAVED_ANALYSIS_KINDS)}.")
 
     db = init_firebase()
     book_file_name = body.books[0]
@@ -141,6 +146,8 @@ def save_analysis(body: SaveAnalysisRequest, user: dict = Depends(require_admin)
                        ensure_ascii=False).encode("utf-8"),
             context_path)
         update_analysis_record(db, record_id, {"context_path": context_path})
+    if record_id and body.kind != "query":
+        update_analysis_record(db, record_id, {"kind": body.kind})
     if record_id and (body.chapter or "").strip():
         update_analysis_record(db, record_id, {"chapter": body.chapter.strip()})
 
@@ -362,7 +369,7 @@ def teacher_audio(record_id: str, body: TeacherAudioRequest, user: dict = Depend
         except Exception:
             logger.warning("Could not remove teacher-voice parts under %s", store.prefix)
         update_analysis_record(db, record_id, {
-            "audio_path": audio_path, "audio_seconds": res["seconds"],
+            "audio_path": audio_path, "audio_seconds": res["seconds"], "audio_marks": res.get("marks"),
             "audio_model": model_id, "audio_voice": tts.TTS_VOICE,
             "audio_cost_usd": round(spent["usd"], 6),
             "audio_created_at": datetime.now(timezone.utc).isoformat(),
@@ -432,3 +439,163 @@ def lecture_index_build(record_id: str, body: LectureIndexRequest, user: dict = 
         return lecture_index.start(record_id, record, int(body.chunk_size), user["email"], get_session_id(user))
     except lecture_index.LectureIndexError as ex:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(ex))
+
+
+# ─── 🧑‍🏫 Board: section summaries and formulas in time with the lecture (core/board.py) ─────
+
+class BoardMakeRequest(BaseModel):
+    model: str                  # the AI model that writes the board (charged to the caller)
+    thinking: str = "auto"
+
+
+class BoardSaveRequest(BaseModel):
+    cues: list[dict]            # [{id?, kind, title, points | latex, t, moved}] — see board.apply_edits
+
+
+_board_running: dict[str, str] = {}      # record_id → job id
+
+
+def _board_view(record: dict, board: dict | None) -> dict:
+    from app.core import board as board_mod
+    from app.core import youtube
+    return {"cues": board_mod.timed(board, record) if board else [],
+            "made_at": (board or {}).get("made_at"), "edited_at": (board or {}).get("edited_at"),
+            "model_id": (board or {}).get("model_id"), "video_note": (board or {}).get("video_note"),
+            "youtube_ready": youtube.is_configured(),
+            # How the board was written: tokens and cost, the instructions, each AI call's passage,
+            # and the YouTube searches.
+            "usage": (board or {}).get("usage"), "instructions": (board or {}).get("instructions"),
+            "calls": (board or {}).get("calls") or [], "video_searches": (board or {}).get("video_searches") or [],
+            "audio_seconds": record.get("audio_seconds"), "exact_timing": bool(record.get("audio_marks"))}
+
+
+@router.get("/history/{record_id}/board")
+def board_get(record_id: str, user: dict = Depends(get_current_user)):
+    from app.core import board as board_mod
+    record = get_analysis_record(init_firebase(), record_id)
+    if not record:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
+    job_id = _board_running.get(record_id)
+    job = get_job(job_id) if job_id else None
+    out = _board_view(record, board_mod.load(record))
+    if job and job.status in ("pending", "running"):
+        out["job_id"] = job_id
+    return out
+
+
+@router.post("/history/{record_id}/board")
+def board_make(record_id: str, body: BoardMakeRequest, user: dict = Depends(require_admin)):
+    """Writes (or rewrites) the lecture's board in the background; poll /jobs/{job_id}."""
+    from app.core import board as board_mod
+    from app.deps import get_session_id
+    db = init_firebase()
+    record = get_analysis_record(db, record_id)
+    if not record:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
+    if not (record.get("answer") or "").strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This saved query has no lecture text.")
+    running = _board_running.get(record_id)
+    if running and (j := get_job(running)) and j.status in ("pending", "running"):
+        return {"job_id": running}
+    balance = get_wallet_balance(db, user["email"])
+    if balance is not None and balance <= 0:
+        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, "Your balance is empty. Please top up to continue.")
+    job = create_job()
+    _board_running[record_id] = job.id
+    email, session_id = user["email"], get_session_id(user)
+
+    def _work():
+        try:
+            update_progress(job.id, done=0, total=0, label="Writing the board")
+            board = board_mod.make(record, body.model, email, session_id, body.thinking,
+                                   progress=lambda d, t: update_progress(
+                                       job.id, done=d, total=t, label=f"Writing the board: part {d}/{t}"))
+            board_mod.save(record_id, record, board)
+            return _board_view(record, board)
+        except board_mod.BoardError as ex:
+            raise RuntimeError(str(ex))
+        finally:
+            _board_running.pop(record_id, None)
+
+    run_in_background(job.id, _work)
+    return {"job_id": job.id}
+
+
+@router.put("/history/{record_id}/board")
+def board_save(record_id: str, body: BoardSaveRequest, user: dict = Depends(require_admin)):
+    from app.core import board as board_mod
+    record = get_analysis_record(init_firebase(), record_id)
+    if not record:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
+    try:
+        board = board_mod.apply_edits(board_mod.load(record) or {"cues": []}, body.cues)
+    except board_mod.BoardError as ex:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(ex))
+    board_mod.save(record_id, record, board)
+    return _board_view(record, board)
+
+
+# ─── 🎬 Lecture video: the board in chalk with the teacher's voice (core/lecture_video.py) ───
+
+_video_running: dict[str, str] = {}      # record_id → job id
+
+
+@router.post("/history/{record_id}/lecture-video")
+def lecture_video_make(record_id: str, user: dict = Depends(require_admin)):
+    """Renders the lecture video in the background (no AI cost); poll /jobs/{job_id}."""
+    import tempfile
+    from app.core import board as board_mod
+    from app.core import lecture_video
+    db = init_firebase()
+    record = get_analysis_record(db, record_id)
+    if not record:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That saved query no longer exists.")
+    if not record.get("audio_path"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Record the 🎙️ Teacher voice first — the video uses it.")
+    board = board_mod.load(record)
+    if not board or not board.get("cues"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Write the 🧑‍🏫 Board first — the video shows it.")
+    running = _video_running.get(record_id)
+    if running and (j := get_job(running)) and j.status in ("pending", "running"):
+        return {"job_id": running}
+    job = create_job()
+    _video_running[record_id] = job.id
+
+    def _work():
+        try:
+            update_progress(job.id, done=0, total=0, label="Getting the voice")
+            mp3 = storage.download_bytes(record["audio_path"])
+            cues = board_mod.timed(board, record)
+            with tempfile.TemporaryDirectory() as tmp:
+                out = f"{tmp}/lecture.mp4"
+                info = lecture_video.render(
+                    cues, mp3, float(record.get("audio_seconds") or 0),
+                    record.get("chapter") or record.get("question", "")[:80], record.get("book_title", ""), out,
+                    progress=lambda d, t, label: update_progress(job.id, done=d, total=t, label=f"{label} ({d}/{t})"))
+                path = record["audio_path"].replace("_teacher.mp3", "") + "_lecture.mp4"
+                with open(out, "rb") as fh:
+                    storage.upload_bytes(fh.read(), path)
+            fields = {"video_path": path, "video_seconds": info["seconds"], "video_bytes": info["bytes"],
+                      "video_made_at": info["made_at"]}
+            update_analysis_record(init_firebase(), record_id, fields)
+            return fields
+        except lecture_video.VideoError as ex:
+            raise RuntimeError(str(ex))
+        finally:
+            _video_running.pop(record_id, None)
+
+    run_in_background(job.id, _work)
+    return {"job_id": job.id}
+
+
+@router.get("/lecture-video")
+def lecture_video_download(path: str = Query(...), user: dict = Depends(get_current_user)):
+    """Downloads a lecture video. Same path check as /teacher-audio."""
+    if not (path.startswith(f"{_ANALYSIS_ROOT}/") and path.endswith("_lecture.mp4")):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid video path.")
+    try:
+        data = storage.download_bytes(path)
+    except FileNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That video no longer exists — make it again.")
+    return Response(content=data, media_type="video/mp4",
+                    headers={"Content-Disposition": f'attachment; filename="{path.rsplit("/", 1)[-1]}"'})

@@ -81,8 +81,16 @@ def _books_using(db, kind: str, name: str) -> list:
     return [d for d in db.collection(COLLECTION_REVIEWS).stream() if (d.to_dict() or {}).get(field) == name]
 
 
+def _students_using(db, kind: str, name: str) -> list:
+    """Student records (Student menu) whose field for this list holds `name`."""
+    from app.config import COLLECTION_STUDENTS
+
+    field = LIST_MASTERS[kind]["book_field"]          # students use the same field names as books
+    return [d for d in db.collection(COLLECTION_STUDENTS).stream() if (d.to_dict() or {}).get(field) == name]
+
+
 def rename_item(db, kind: str, item_id: str, name: str) -> dict:
-    """Renames an entry and every book that uses it."""
+    """Renames an entry and every book and student that uses it."""
     name = _check_name(kind, name)
     items = list_items(db, kind)
     cur = next((i for i in items if i["id"] == item_id), None)
@@ -92,7 +100,7 @@ def rename_item(db, kind: str, item_id: str, name: str) -> dict:
         raise ListMasterError(f'{_label(kind)} "{name}" already exists.')
     _collection(db, kind).document(item_id).set({"name": name}, merge=True)
     if cur["name"] != name:
-        for d in _books_using(db, kind, cur["name"]):
+        for d in _books_using(db, kind, cur["name"]) + _students_using(db, kind, cur["name"]):
             d.reference.set({LIST_MASTERS[kind]["book_field"]: name}, merge=True)
     return {"id": item_id, "name": name}
 
@@ -105,6 +113,10 @@ def delete_item(db, kind: str, item_id: str) -> None:
     if books:
         raise ListMasterError(f'Cannot delete "{item["name"]}" — {books} book(s) use it. '
                               f"Change those books in Book Details first.")
+    students = len(_students_using(db, kind, item["name"]))
+    if students:
+        raise ListMasterError(f'Cannot delete "{item["name"]}" — {students} student(s) use it. '
+                              f"Change those students in Student first.")
     if kind == "streams":                           # subjects belong to a stream
         from app.core.firebase_client import subjects_in_stream
         used = subjects_in_stream(db, item_id)

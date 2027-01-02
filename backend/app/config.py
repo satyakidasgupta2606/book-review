@@ -30,6 +30,16 @@ LIST_MASTERS = {
     "degrees": {"label": "Degree",           "collection": "master_degrees", "book_field": "degree"},
 }
 LIST_MASTER_NAME_MAX = 80
+# Student menu (core/students.py): one doc per student. Board/University, Degree and Stream hold
+# Masters NAMES (like books); a Roll No is unique within the same Board/University + Degree + Stream.
+COLLECTION_STUDENTS = "students"
+STUDENT_NAME_MAX    = 80
+STUDENT_ADDRESS_MAX = 300
+STUDENT_STATE_MAX   = 60
+STUDENT_ROLL_MAX    = 30
+STUDENT_PIN_DIGITS  = 6            # Indian PIN code
+STUDENT_MOBILE_DIGITS = 10         # Indian mobile number (a leading +91 / 0 is dropped)
+STUDENT_SEARCH_LIMIT  = 500        # most rows one search / Show All returns
 COLLECTION_CLASSROOM_SESSIONS = "classroom_sessions"  # one doc per live class: settings + running AI usage totals
 COLLECTION_THINKING_LEVELS = "model_thinking_levels"  # Masters > Thinking Levels: which levels each model allows
 COLLECTION_CLASSROOM_ANSWERS  = "classroom_answers"   # one doc per AI-answered question: tokens + cost (see classroom.py)
@@ -99,6 +109,46 @@ MAX_QUESTIONS_PER_CALL = 8          # bigger rounds are split into several calls
 ANSWER_MAX_TOKENS      = 1_500      # output allowance per question in a call
 CALL_MAX_TOKENS        = 8_000      # output cap for one call
 
+# ── 📝 Exam in a class (core/exam.py): the teacher runs a saved question set (❓ Question) ──
+EXAM_PREP_MAX_TOKENS    = 8_000     # output cap for turning a saved question set into exam questions
+#                                     (one call for the multiple-choice part, one for the descriptive part;
+#                                      the model's Max Token in Masters still applies)
+EXAM_GRADE_MAX_TOKENS   = 3_000     # output cap for marking one student's descriptive answers
+EXAM_GRADE_CONCURRENCY  = 4         # students marked at the same time
+EXAM_MAX_ANSWER_CHARS   = 3_000     # longest descriptive answer a student can send
+EXAM_MCQ_OPTIONS        = 4         # options per multiple-choice question
+# ── 🧑‍🏫 Board: formulas and section summaries shown in time with a lecture (core/board.py) ──
+BOARD_SECTION_CHARS     = 12_000    # the lecture is sent to the AI in pieces of about this size
+BOARD_MAX_TOKENS        = 6_000     # output cap per piece (the model's Max Token in Masters still applies)
+BOARD_CONCURRENCY       = 4         # pieces worked on at the same time
+BOARD_MAX_CUES          = 200       # most items one lecture's board can hold
+BOARD_LATEX_MAX         = 600       # longest formula (characters of LaTeX)
+BOARD_POINTS_MAX        = 6         # bullet points per summary
+BOARD_TEXT_MAX          = 200       # longest title or bullet point
+BOARD_ANCHOR_MIN_WORDS  = 4         # shortest phrase used to find where an item belongs in the lecture
+# 🎬 Lecture video (core/lecture_video.py): the board written in chalk with the teacher's voice
+LECTURE_VIDEO_WIDTH     = 1280
+LECTURE_VIDEO_HEIGHT    = 720
+LECTURE_VIDEO_FPS       = 10        # frames a second while the chalk writes (a still board is one frame)
+LECTURE_VIDEO_CRF       = 23        # H.264 quality: lower = better and bigger
+LECTURE_VIDEO_WRITE_SECONDS_PER_CHAR = 0.06   # chalk speed (as in the class's animated teacher)
+LECTURE_VIDEO_WRITE_MIN_SECONDS      = 1.5
+LECTURE_VIDEO_WRITE_MAX_SECONDS      = 9
+BOARD_DERIVATION_STEPS_MAX = 12     # lines of one step-by-step derivation (each appears when the voice reaches it)
+BOARD_VIDEOS_PER_PART   = 2         # 📺 YouTube videos the AI may suggest per piece of lecture
+BOARD_VIDEOS_MAX        = 6         # most videos on one lecture's board
+# YouTube Data API v3 (core/youtube.py): a free key from Google Cloud → APIs & Services → enable
+# "YouTube Data API v3" → Credentials → API key. Each search uses 100 of the 10,000 daily units.
+YOUTUBE_API_KEY         = os.getenv("YOUTUBE_API_KEY", "")
+YOUTUBE_RESULTS         = 8         # results looked at per search
+YOUTUBE_MIN_SECONDS     = 90        # videos shorter than this are skipped (Shorts, trailers)
+YOUTUBE_MAX_SECONDS     = 20 * 60   # videos longer than this are skipped (whole lectures)
+YOUTUBE_SAFE_SEARCH     = "strict"
+YOUTUBE_LANGUAGE        = "en"      # preferred language of results
+YOUTUBE_TIMEOUT_SECONDS = 10
+EXAM_INVITE_MAX         = 1_000     # most students one exam emails its link to
+EXAM_EMAIL_CONCURRENCY  = 4         # emails sent at the same time
+
 
 class ReviewField:
     FILE_NAME    = "file_name"
@@ -136,6 +186,8 @@ BOOK_CHUNK_SIZE_STEP  = 50
 BOOK_CHUNK_OVERLAP_MAX_SHARE = 0.5   # overlap may be at most this share of the chunk size
 
 # ── Model types (Masters → Add Model) ──
+# Saved answers on the Ask page: "query" (Saved Queries) or "questions" (Saved Questions).
+SAVED_ANALYSIS_KINDS = ("query", "questions")
 MODEL_TYPES = ("model", "embed", "rank", "tts", "read_pages")
 MODEL_TYPE_LABELS = {"model": "Model", "embed": "Embed", "rank": "Rank", "tts": "Voice (TTS)",
                      "read_pages": "Read Pages"}   # names shown in messages
@@ -327,6 +379,18 @@ JWT_EXPIRE_MINUTES     = 60 * 24  # 24h session
 
 # ─── Payments / token-based billing ────────────────────────────────────────────
 COLLECTION_MODEL_PRICING = "model_pricing"  # admin-configured, one doc per model_id
+
+# ─── Email (exam links to students; core/mailer.py) — any SMTP service: Gmail with an app
+# password, AWS SES SMTP, Brevo, Zoho… Port 587 = STARTTLS, 465 = SSL. Cloud Run blocks port 25.
+SMTP_HOST     = os.getenv("SMTP_HOST", "")
+SMTP_PORT     = int(os.getenv("SMTP_PORT", "587") or 587)
+SMTP_USER     = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM     = os.getenv("SMTP_FROM", "")          # e.g. "Book Review <noreply@yourdomain.com>"; default SMTP_USER
+SMTP_TIMEOUT_SECONDS = 20
+# The frontend's address, for links in emails (e.g. https://book-review.amplify.app). When unset, the
+# address the teacher's browser is on is used, if it is one of CORS_ORIGINS.
+FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "").rstrip("/")
 
 RAZORPAY_KEY_ID     = os.getenv("RAZORPAY_KEY_ID", "")
 RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "")

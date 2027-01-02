@@ -32,8 +32,9 @@ html, body, #root {
 
 .main-content {
     flex: 1;
-    padding: 24px 32px 48px;
-    max-width: 1300px;
+    padding: 24px 20px 48px;
+    /* Wide enough to use a large monitor; still capped so lines stay readable on ultra-wide screens. */
+    max-width: 1800px;
     margin: 0 auto;
     width: 100%;
     /* A flex item never shrinks below its widest unbreakable content by default
@@ -452,3 +453,29 @@ label {
 ::-webkit-scrollbar-track { background: #0D1B2A; }
 ::-webkit-scrollbar-thumb { background: #1E3448; border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: #FF6B00; }
+
+/* ── Student page: New / Existing toggle and search pill ───────────────────── */
+.seg-toggle { display: inline-flex; border: 1px solid #FF6B00; border-radius: 999px; overflow: hidden; margin: 4px 0 18px; }
+.seg-btn {
+    display: inline-flex; align-items: center; gap: 8px; padding: 9px 30px; min-width: 150px; justify-content: center;
+    background: transparent; color: #E6EDF5; border: none; cursor: pointer; font: inherit; font-size: 0.9rem;
+}
+.seg-btn + .seg-btn { border-left: 1px solid #FF6B00; }
+.seg-btn.active { background: rgba(255, 107, 0, 0.75); color: #1A0E05; font-weight: 600; }
+.seg-btn:not(.active):hover { background: rgba(255, 107, 0, 0.12); }
+.caps-heading {
+    font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase; color: #FF8A3D;
+    border-bottom: 1px solid #1E3448; padding-bottom: 8px; margin: 4px 0 14px; font-weight: 600;
+}
+.search-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.search-pill {
+    flex: 1 1 360px; display: flex; align-items: center; gap: 12px; background: #132335;
+    border-radius: 999px; padding: 0 20px; border: 1px solid #1E3448;
+}
+.search-pill:focus-within { border-color: #FF6B00; }
+.search-pill input[type="text"] { border: none; background: transparent; padding: 14px 0; margin: 0; box-shadow: none; }
+.pill-btn { border-radius: 999px !important; padding: 10px 26px !important; }
+.pill-soft { background: rgba(255, 107, 0, 0.22) !important; color: #FFB27A !important; border: none !important; }
+
+/* Derivation lines on the board: KaTeX's display spacing is too loose for line-by-line steps */
+.tight-katex .katex-display { margin: 0.15em 0; }

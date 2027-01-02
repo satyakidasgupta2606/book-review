@@ -96,6 +96,11 @@ export const api = {
   deleteCategory: (id) => request(`/categories/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Masters > Board/University, Stream, Degree (kind: "boards" | "streams" | "degrees")
   listMaster: (kind) => request(`/masters/${kind}`),
+  // Student menu (admin-only): q = search words, "" = every student (Show All)
+  listStudents: (q = "") => request(`/students?${new URLSearchParams({ q })}`),
+  createStudent: (student) => request("/students", { method: "POST", body: student }),
+  updateStudent: (id, student) => request(`/students/${encodeURIComponent(id)}`, { method: "PUT", body: student }),
+  deleteStudent: (id) => request(`/students/${encodeURIComponent(id)}`, { method: "DELETE" }),
   createMasterItem: (kind, name) => request(`/masters/${kind}`, { method: "POST", body: { name } }),
   renameMasterItem: (kind, id, name) =>
     request(`/masters/${kind}/${encodeURIComponent(id)}`, { method: "PUT", body: { name } }),
@@ -164,8 +169,9 @@ export const api = {
   // ── Export ────────────────────────────────────────────────────────────
   exportPdf: (question, answer, filename, model) =>
     request("/export/pdf", { method: "POST", body: { question, answer, filename, model } }),
-  saveAnalysis: (question, answer, books, model, prompts = [], chapter = null) =>
-    request("/export/save-analysis", { method: "POST", body: { question, answer, books, model, prompts, chapter } }),
+  // kind: "query" → Saved Queries; "questions" → Saved Questions
+  saveAnalysis: (question, answer, books, model, prompts = [], chapter = null, kind = "query") =>
+    request("/export/save-analysis", { method: "POST", body: { question, answer, books, model, prompts, chapter, kind } }),
   // 🧩 Embed lecture: search a saved lecture by meaning during a class
   lectureIndexSettings: () => request("/export/lecture-index-settings"),
   lectureIndexStatus: (id) => request(`/export/history/${encodeURIComponent(id)}/lecture-index`),
@@ -188,8 +194,26 @@ export const api = {
   startClass: (record_id, mode, threshold, model_id = null, rerank_model = null) =>
     request("/classroom/start", { method: "POST", body: { record_id, mode, threshold, model_id, rerank_model } }),
   myClasses: () => request("/classroom/mine"),
-  classTeacherState: (code, since = 0) =>
-    request(`/classroom/${encodeURIComponent(code)}/teacher-state?since=${since}`),
+  // board_v: the version of the board this page has; the board comes back only when it changed
+  classTeacherState: (code, since = 0, board_v = -1) =>
+    request(`/classroom/${encodeURIComponent(code)}/teacher-state?since=${since}&board_v=${board_v}`),
+  classBoardWrite: (code, item) =>
+    request(`/classroom/${encodeURIComponent(code)}/board`, { method: "POST", body: item }),
+  // 📺 action: open (cue_id) | play | pause | seek | sync | close — students' players follow
+  classVideo: (code, action, cue_id = "", position = null, autoplay = false) =>
+    request(`/classroom/${encodeURIComponent(code)}/video`, { method: "POST", body: { action, cue_id, position, autoplay } }),
+  classBoardErase: (code, id) =>
+    request(`/classroom/${encodeURIComponent(code)}/board/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  // 🧑‍🏫 A lecture's board (saved query)
+  getBoard: (recordId) => request(`/export/history/${encodeURIComponent(recordId)}/board`),
+  makeBoard: (recordId, model, thinking = "auto") =>
+    request(`/export/history/${encodeURIComponent(recordId)}/board`, { method: "POST", body: { model, thinking } }),
+  // 🎬 Lecture video (MP4): the board in chalk with the teacher's voice
+  makeLectureVideo: (recordId) =>
+    request(`/export/history/${encodeURIComponent(recordId)}/lecture-video`, { method: "POST" }),
+  downloadLectureVideo: (path) => request(`/export/lecture-video?${new URLSearchParams({ path })}`),
+  saveBoard: (recordId, cues) =>
+    request(`/export/history/${encodeURIComponent(recordId)}/board`, { method: "PUT", body: { cues } }),
   classControl: (code, action, position) =>
     request(`/classroom/${encodeURIComponent(code)}/control`, { method: "POST", body: { action, position } }),
   classTeacherAsk: (code, text) =>
@@ -200,13 +224,25 @@ export const api = {
   classRemove: (code, student_id) =>
     request(`/classroom/${encodeURIComponent(code)}/remove`, { method: "POST", body: { student_id } }),
   classEnd: (code) => request(`/classroom/${encodeURIComponent(code)}/end`, { method: "POST" }),
+  // 📝 Exam: run a saved question set (❓ Question) in the class
+  classQuestionSets: (code) => request(`/classroom/${encodeURIComponent(code)}/question-sets`),
+  // invite: {board, degree, stream} → email each matching student their link (admins only)
+  classExamStart: (code, record_id, invite = null) =>
+    request(`/classroom/${encodeURIComponent(code)}/exam/start`,
+            { method: "POST", body: { record_id, invite, origin: window.location.origin } }),
+  classExamInviteOptions: (code, academic = null) =>
+    request(`/classroom/${encodeURIComponent(code)}/exam/invite-options` +
+            (academic ? `?${new URLSearchParams(academic)}` : "")),
+  classExamClose: (code) => request(`/classroom/${encodeURIComponent(code)}/exam/close`, { method: "POST" }),
+  classExamAnswer: (code, token, answers, submit = false) =>
+    request(`/classroom/${encodeURIComponent(code)}/exam/answer`, { method: "POST", body: { token, answers, submit } }),
   classTeacherAudio: (code) => request(`/classroom/${encodeURIComponent(code)}/teacher-audio`),
   // Students (public — the class link is the invitation; token comes from join)
   classInfo: (code) => request(`/classroom/${encodeURIComponent(code)}/info`),
   classJoin: (code, name) =>
     request(`/classroom/${encodeURIComponent(code)}/join`, { method: "POST", body: { name } }),
-  classState: (code, token, since = 0) =>
-    request(`/classroom/${encodeURIComponent(code)}/state?${new URLSearchParams({ token, since })}`),
+  classState: (code, token, since = 0, board_v = -1) =>
+    request(`/classroom/${encodeURIComponent(code)}/state?${new URLSearchParams({ token, since, board_v })}`),
   classAsk: (code, token, text) =>
     request(`/classroom/${encodeURIComponent(code)}/question`, { method: "POST", body: { token, text } }),
   classAudio: (code, token) =>

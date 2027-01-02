@@ -10,6 +10,7 @@ import QueryRagPage from "./pages/QueryRagPage";
 import WordCloudPage from "./pages/WordCloudPage";
 import EmbedManagePage from "./pages/EmbedManagePage";
 import PaymentPage from "./pages/PaymentPage";
+import StudentPage from "./pages/StudentPage";
 import AddModelPage from "./pages/AddModelPage";
 import UpdateModelPage from "./pages/UpdateModelPage";
 import CategoryPage from "./pages/CategoryPage";
@@ -36,6 +37,7 @@ const MENU = [
       { id: "wordcloud", label: "Word Cloud" },
     ],
   },
+  { id: "student", label: "Student", adminOnly: true },
   { id: "payment", label: "Payment" },
   {
     id: "masters", label: "Masters", adminOnly: true,
@@ -209,6 +211,7 @@ export default function App() {
         {tab === "rag" && <QueryRagPage key={booksVersion} selectedModel={answerModel} lessonModel={lessonModel} thinkingMaster={thinkingMaster} retrievalK={retrievalK} maxPassages={maxPassages} onSelectedCountChange={setSelectedBookCount} maxTokens={maxTokens} rerankModel={rerankModel} searchType={searchType} variety={variety} thinking={thinking} thinkingLevels={thinkingLevels} onQueryComplete={bumpBalanceVersion} />}
         {tab === "wordcloud" && <WordCloudPage />}
         {tab === "embed" && isAdmin && <EmbedManagePage key={booksVersion} />}
+        {tab === "student" && isAdmin && <StudentPage />}
         {tab === "payment" && <PaymentPage selectedModel={selectedModel} rerankModel={rerankModel} onPaymentComplete={bumpBalanceVersion} />}
         {tab === "addmodel" && isAdmin && <AddModelPage onModelsChanged={bumpModelsVersion} />}
         {tab === "updatemodel" && isAdmin && <UpdateModelPage onModelsChanged={bumpModelsVersion} />}

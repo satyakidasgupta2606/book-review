@@ -5,6 +5,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { pollDelay } from "../constants/polling";
+import { ExamStudentPanel, ExamTeacherPanel } from "../components/ClassExam";
+import { BoardPanel, BoardWriter } from "../components/Board";
+import { StudentVideo, TeacherVideo } from "../components/ClassVideo";
+import { TeacherStage } from "../components/ClassTeacher";
 
 const POLL_MS = 1500;
 const DRIFT_PLAYING = 1.5;   // seconds a student's audio may drift before it is corrected
@@ -93,6 +97,18 @@ function useClassPolling(fetchState, enabled, { keepLive = false } = {}) {
   }, [enabled, keepLive]);
 
   return { state, messages, error, clockOffset };
+}
+
+const AUTO_VIDEO_KEY = "br_class_auto_video";   // teacher's choice: "off" = don't auto-play board videos
+const AUTO_VIDEO_WINDOW = 3;                   // seconds after a video's time in which it still opens itself
+
+// 🧑‍🏫 The class board: kept from the state, which carries it only when it changed (board_v).
+function useBoard(state, boardVRef) {
+  const [board, setBoard] = useState([]);
+  useEffect(() => {
+    if (state?.board) { setBoard(state.board); boardVRef.current = state.board_v; }
+  }, [state, boardVRef]);
+  return board;
 }
 
 // Saves the class's questions and answers as a text file on this device.
@@ -316,7 +332,17 @@ function UsagePanel({ state, code }) {
 // ── Teacher ──────────────────────────────────────────────────────────────────
 
 export function TeacherClassPage({ code }) {
-  const { state, messages, error } = useClassPolling((since) => api.classTeacherState(code, since), true, { keepLive: true });
+  const boardV = useRef(-1);
+  const { state, messages, error } = useClassPolling(
+    (since) => api.classTeacherState(code, since, boardV.current), true, { keepLive: true });
+  const board = useBoard(state, boardV);
+  const [now, setNow] = useState(0);             // lecture position, for the board
+  const [showWriter, setShowWriter] = useState(false);
+  // 📺 Board videos open and play by themselves when the lecture reaches them (once each).
+  const [autoVideos, setAutoVideos] = useState(() => {
+    try { return localStorage.getItem(AUTO_VIDEO_KEY) !== "off"; } catch { return true; }
+  });
+  const opening = useRef(false);
   const audioRef = useRef(null);
   const [audioUrl, setAudioUrl] = useState(null);
   const [audioErr, setAudioErr] = useState("");
@@ -325,6 +351,22 @@ export function TeacherClassPage({ code }) {
   const suppress = useRef(false);   // true while WE pause the player (don't echo as a teacher action)
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
+  const [showExam, setShowExam] = useState(false);
+
+  useEffect(() => {
+    const a = audioRef.current;
+    if (!autoVideos || !state || state.video || state.status === "answering" || state.status === "ended"
+        || !a || a.paused || opening.current) return;
+    const shown = new Set(state.videos_shown || []);
+    const due = board.find((c) => c.kind === "video" && c.video_id && !shown.has(c.id)
+                                 && c.t <= now && now - c.t < AUTO_VIDEO_WINDOW);
+    if (!due) return;
+    opening.current = true;
+    a.pause();
+    api.classVideo(code, "open", due.id, null, true)
+      .catch((ex) => setNote(`⚠️ ${ex.message}`))
+      .finally(() => { opening.current = false; });
+  }, [now, board, state, autoVideos, code]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   async function askAsTeacher(e) {
     e.preventDefault();
@@ -427,8 +469,9 @@ export function TeacherClassPage({ code }) {
               const a = audioRef.current;
               if (a && !a.ended) send("pause");
             }}
-            onSeeked={() => send("seek")}
+            onSeeked={() => { send("seek"); setNow(audioRef.current?.currentTime || 0); }}
             onEnded={() => send("ended")}
+            onTimeUpdate={(e) => { const t = e.currentTarget.currentTime; if (Math.abs(t - now) >= 0.5) setNow(t); }}
           />
         )}
         <div style={{ ...muted, marginTop: 6 }}>
@@ -441,9 +484,41 @@ export function TeacherClassPage({ code }) {
           </button>
           <SaveQAButton state={state} messages={messages} />
           <button className="btn btn-secondary" onClick={endClass} disabled={ended}>⏹ End class</button>
+          <button className="btn btn-secondary" onClick={() => setShowExam((v) => !v)}
+            title="Give the class an exam from a saved question set (❓ Question on the Ask page)">
+            📝 Exam{state.exam && ["preparing", "open", "grading"].includes(state.exam.status) ? " (running)" : ""}
+          </button>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, margin: 0, fontWeight: 400, fontSize: "0.82rem" }}
+                 title="When the lecture reaches a 📺 video on the board, pause the lecture and play the video for everyone">
+            <input type="checkbox" checked={autoVideos} style={{ width: "auto" }}
+                   onChange={(e) => { setAutoVideos(e.target.checked);
+                                      try { localStorage.setItem(AUTO_VIDEO_KEY, e.target.checked ? "on" : "off"); } catch { /* ignore */ } }} />
+            📺 Auto-play videos
+          </label>
+          <button className="btn btn-secondary" onClick={() => setShowWriter((v) => !v)} disabled={ended}
+            title="Write a formula or a note on everyone's board">
+            ✍️ Board
+          </button>
         </div>
         {note && <div style={{ ...muted, marginTop: 8 }}>{note}</div>}
       </div>
+
+      {showWriter && !ended && <BoardWriter code={code} />}
+      {state.video && (
+        <TeacherVideo key={state.video.cue_id} code={code} video={state.video} onError={(m) => setNote(`⚠️ ${m}`)}
+                      onResumeLecture={() => audioRef.current?.play().catch(() => {})} />
+      )}
+      {audioUrl && <TeacherStage audioRef={audioRef} cues={board} title={state.title} videoOpen={Boolean(state.video)} />}
+      <BoardPanel cues={board} now={now} emptyNote={showWriter}
+                  onErase={(id) => api.classBoardErase(code, id).catch((ex) => setNote(`⚠️ ${ex.message}`))}
+                  onShowVideo={ended ? null : (c) => {
+                    audioRef.current?.pause();
+                    api.classVideo(code, "open", c.id, null, true).catch((ex) => setNote(`⚠️ ${ex.message}`));
+                  }} />
+
+      {(showExam || (state.exam && state.exam.status !== "closed")) && (
+        <ExamTeacherPanel code={code} state={state} onStart={() => audioRef.current?.pause()} />
+      )}
 
       <UsagePanel state={state} code={code} />
 
@@ -490,7 +565,10 @@ export function StudentClassPage({ code }) {
   const [me, setMe] = useState(saved);               // {student_id, name, token}
   const [info, setInfo] = useState(null);
   const [infoErr, setInfoErr] = useState("");
-  const [name, setName] = useState("");
+  // An emailed exam link carries ?name=… — fill it in (the student can still change it).
+  const [name, setName] = useState(() => {
+    try { return (new URLSearchParams(window.location.search).get("name") || "").slice(0, 40); } catch { return ""; }
+  });
   const [joining, setJoining] = useState(false);
 
   useEffect(() => {
@@ -530,8 +608,10 @@ export function StudentClassPage({ code }) {
 }
 
 function StudentRoom({ code, me, onLeave }) {
+  const boardV = useRef(-1);
   const { state, messages, error, clockOffset } = useClassPolling(
-    (since) => api.classState(code, me.token, since), true);
+    (since) => api.classState(code, me.token, since, boardV.current), true);
+  const board = useBoard(state, boardV);
   const audioRef = useRef(null);
   const [audioUrl, setAudioUrl] = useState(null);
   const [audioErr, setAudioErr] = useState("");
@@ -622,6 +702,12 @@ function StudentRoom({ code, me, onLeave }) {
           {state.queue_count > 0 && ` ${state.queue_count} question${state.queue_count === 1 ? "" : "s"} waiting.`}
         </div>
       </div>
+
+      {state.video && <StudentVideo key={state.video.cue_id} video={state.video} clockOffset={clockOffset} />}
+      {audioUrl && <TeacherStage audioRef={audioRef} cues={board} title={state.title} videoOpen={Boolean(state.video)} />}
+      <BoardPanel cues={board} now={pos} emptyNote={false} />
+
+      <ExamStudentPanel code={code} token={me.token} exam={state.exam} />
 
       <Feed messages={messages} highlightName={me.name} />
 

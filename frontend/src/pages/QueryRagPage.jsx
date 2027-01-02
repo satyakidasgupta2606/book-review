@@ -1,4 +1,7 @@
 import { MAX_CHAPTER_BOOKS } from "../constants/retrieval";
+import { QUESTION_SET_MIN_TOKENS, questionSetPrompt } from "../constants/questions";
+import { BoardEditor } from "../components/Board";
+import { LectureVideoPanel } from "../components/LectureVideo";
 import { useEffect, useRef, useState } from "react";
 import { effectiveMaxPassages } from "../constants/rerank";
 import { api, pollJob } from "../api/client";
@@ -91,6 +94,11 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
   const [includeExercises, setIncludeExercises] = useState(false);
   // Thinking level for lesson parts only. "sidebar" = follow the side-panel setting.
   const [lessonThinking, setLessonThinking] = useState("sidebar");
+  // ❓ Questions: the prompt the button last filled in; asking exactly that text makes a question set.
+  const questionPromptRef = useRef("");
+  const [questionsExpanded, setQuestionsExpanded] = useState(false);
+  const [boardFor, setBoardFor] = useState(null);   // saved query whose 🧑‍🏫 board editor is open
+  const [videoFor, setVideoFor] = useState(null);   // saved query whose 🎬 lecture video panel is open
   useEffect(() => {   // a level the selected model doesn't allow → back to the side panel's setting
     if (!["sidebar", "auto", "default"].includes(lessonThinking) && !thinkingLevels.includes(lessonThinking))
       setLessonThinking("sidebar");
@@ -233,6 +241,10 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
     return () => { cancelled = true; };
   }, [selected]);
 
+  // Saved answers split by kind: question sets (❓ Question) go to Saved Questions, listed under Saved Queries.
+  const savedQueries = analysisHistory.filter((r) => r.kind !== "questions");
+  const savedQuestions = analysisHistory.filter((r) => r.kind === "questions");
+
   const isGeminiModel = (selectedModel || "").startsWith("google_genai:");
 
   // Whole chapter lesson: fill the question box with a ready-made teaching prompt.
@@ -267,6 +279,16 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
     }
   }
 
+  // ❓ Questions: fill the box with a question-set prompt for the chosen chapter. It searches the
+  // chapter's passages (not a section-by-section lesson), so the lesson tick is cleared.
+  function makeQuestionPrompt() {
+    const book = books.find((b) => b.file_name === selected[0]);
+    const text = questionSetPrompt(chapter, book?.title || book?.file_name || "this book");
+    setWholeChapter(false);
+    setQuestion(text);
+    questionPromptRef.current = text;
+  }
+
   function patchMessage(id, patch) {
     setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
   }
@@ -287,7 +309,8 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
           .slice(-HISTORY_SENT).map((m) => ({ question: m.question, answer: m.result.answer }))
       : null;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setMessages((prev) => [...prev, { id, question: q, status: "running", progress: null, lastProgress: null,
+    const kind = q === questionPromptRef.current ? "questions" : "query";
+    setMessages((prev) => [...prev, { id, kind, question: q, status: "running", progress: null, lastProgress: null,
                                       chapter: chosenChapters[selected[0]] || "", chapterLabel,
                                       hasChapter: anyChapter, books: [...selected] }]);
     setQuestion("");
@@ -298,7 +321,8 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
       const levelsForCall = thinkingMaster[modelForCall] || [];
       const wanted = lesson && lessonThinking !== "sidebar" ? lessonThinking : thinking;
       const started = await api.startRagQuery(
-        q, selected, modelForCall, retrievalK, maxTokens, chapter || null,
+        q, selected, modelForCall, retrievalK,
+        kind === "questions" ? Math.max(maxTokens, QUESTION_SET_MIN_TOKENS) : maxTokens, chapter || null,
         lesson ? false : (anyChapter && useGoogleSearch), rerankModel,
         selected.length > 1 ? effectiveMaxPassages(maxPassages, retrievalK, selected.length) : null,
         lesson ? null : history,
@@ -314,6 +338,11 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
         if (j.status === "running" && j.progress) patchMessage(id, { progress: j.progress, lastProgress: j.progress });
       });
       patchMessage(id, { status: finished.status, result: finished.result, error: finished.error, model: modelForCall });
+      // A question set is saved straight to Saved Questions (saving is for admins).
+      if (kind === "questions" && isAdmin && finished.status === "done" && finished.result?.answer) {
+        handleSaveAnalysis({ id, kind, question: q, result: finished.result, books: [...selected],
+                             model: modelForCall, chapter: chosenChapters[selected[0]] || "" });
+      }
     } catch (ex) {
       patchMessage(id, { status: "error", error: ex.message });
     } finally {
@@ -356,8 +385,11 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
       // started from this saved query can answer students from the same material.
       const prompts = (m.result.prompts || []).map((p) => p.prompt).filter(Boolean);
       const result = await api.saveAnalysis(m.question, m.result.answer, m.books, m.model || selectedModel, prompts,
-                                              m.chapter || null);
-      setSaveMsg(`Saved to Book Review/${result.book_title}/${result.model_name}/`);
+                                              m.chapter || null, m.kind || "query");
+      setSaveMsg(m.kind === "questions"
+        ? `Saved to Saved Questions (Book Review/${result.book_title}/${result.model_name}/)`
+        : `Saved to Book Review/${result.book_title}/${result.model_name}/`);
+      patchMessage(m.id, { saved: true });
       const records = await api.getAnalysisHistory(selected);
       setAnalysisHistory(records);
     } catch (ex) {
@@ -378,7 +410,7 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
   }
 
   async function handleDeleteAnalysis(record) {
-    if (!window.confirm(`Delete the saved query "${record.question}"? This removes the PDF permanently.`)) {
+    if (!window.confirm(`Delete the saved ${record.kind === "questions" ? "question set" : "query"} "${record.chapter || record.question}"? This removes the PDF permanently.`)) {
       return;
     }
     try {
@@ -547,10 +579,10 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
       <BookPicker books={books} selected={selected} onChange={setSelected} />
 
       {selected.length > 0 && (
-        <div style={{ marginTop: 10 }}>
+        <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 10 }}>
           {historyLoading && <div className="spinner">Loading saved queries…</div>}
-          {!historyLoading && analysisHistory.length > 0 && (
-            <div className="book-card" style={{ padding: 0, overflow: "hidden" }}>
+          {!historyLoading && savedQueries.length > 0 && (
+            <div className="book-card" style={{ padding: 0, overflow: "hidden", margin: 0 }}>
               <div
                 onClick={() => setHistoryExpanded((v) => !v)}
                 style={{
@@ -562,14 +594,14 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                   <span style={{ color: "#7A8FA6", marginRight: 8 }}>{historyExpanded ? "▾" : "▸"}</span>
                   <b>Saved Queries</b>
                   <span style={{ color: "#7A8FA6", marginLeft: 8 }}>
-                    ({analysisHistory.length})
+                    ({savedQueries.length})
                   </span>
                 </span>
               </div>
 
               {historyExpanded && (
                 <div style={{ padding: "0 14px 10px", borderTop: "1px solid #1E3448" }}>
-                  {analysisHistory.map((r) => (
+                  {savedQueries.map((r) => (
                     <div key={r.id}>
                     <div style={{ display: "flex", justifyContent: "space-between",
                                   alignItems: "center", padding: "10px 0", fontSize: "0.82rem" }}>
@@ -629,6 +661,26 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                           {r.lecture_index_path ? "🧩 Lecture ✓" : "🧩 Embed lecture"}
                         </button>
                       )}
+                      {isAdmin && r.answer && (
+                        <button
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 6 }}
+                          onClick={() => setBoardFor(boardFor === r.id ? null : r.id)}
+                          title="Section summaries and formulas that appear on the class board as the lecture plays"
+                        >
+                          {boardFor === r.id ? "✖ Board" : r.board_path ? `🧑‍🏫 Board ✓${r.board_items ? ` (${r.board_items})` : ""}` : "🧑‍🏫 Board"}
+                        </button>
+                      )}
+                      {isAdmin && r.audio_path && (
+                        <button
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 6 }}
+                          onClick={() => setVideoFor(videoFor === r.id ? null : r.id)}
+                          title="An MP4 of the lecture: the board in chalk with the teacher's voice"
+                        >
+                          {videoFor === r.id ? "✖ Video" : r.video_path ? "🎬 Video ✓" : "🎬 Video"}
+                        </button>
+                      )}
                       <button
                         className="btn btn-secondary"
                         style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 10 }}
@@ -652,6 +704,14 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                                     color: teacherState[r.id].status === "error" ? "#F87171" : "#7A8FA6" }}>
                         {teacherState[r.id].text}
                       </div>
+                    )}
+                    {videoFor === r.id && (
+                      <LectureVideoPanel record={r} onClose={() => setVideoFor(null)}
+                                         onChanged={() => api.getAnalysisHistory(selected).then(setAnalysisHistory).catch(() => {})} />
+                    )}
+                    {boardFor === r.id && (
+                      <BoardEditor record={r} model={selectedModel} onClose={() => setBoardFor(null)}
+                                   onChanged={() => api.getAnalysisHistory(selected).then(setAnalysisHistory).catch(() => {})} />
                     )}
                     {lectureIdx?.id === r.id && lectureCfg && (() => {
                       const st = lectureIdx.status || {};
@@ -782,6 +842,42 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
               )}
             </div>
           )}
+          {!historyLoading && savedQuestions.length > 0 && (
+            <div className="book-card" style={{ padding: 0, overflow: "hidden", margin: 0 }}>
+              <div onClick={() => setQuestionsExpanded((v) => !v)}
+                   style={{ padding: "10px 14px", cursor: "pointer", fontSize: "0.82rem" }}>
+                <span style={{ color: "#7A8FA6", marginRight: 8 }}>{questionsExpanded ? "▾" : "▸"}</span>
+                <b>Saved Questions</b>
+                <span style={{ color: "#7A8FA6", marginLeft: 8 }}>({savedQuestions.length})</span>
+              </div>
+              {questionsExpanded && (
+                <div style={{ padding: "0 14px 10px", borderTop: "1px solid #1E3448" }}>
+                  {savedQuestions.map((r) => (
+                    <div key={r.id} style={{ display: "flex", alignItems: "center", padding: "10px 0", fontSize: "0.82rem" }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                             title={r.question}>
+                          ❓ {r.chapter || r.question}
+                        </div>
+                        <div style={{ fontSize: "0.68rem", color: "#7A8FA6" }}>
+                          {r.book_title} · {r.model_name} · {r.created_at?.slice(0, 19).replace("T", " ")} UTC
+                          {r.answer ? ` · ${r.answer.length.toLocaleString()} characters` : ""}
+                        </div>
+                      </div>
+                      <button className="btn btn-secondary"
+                              style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 10 }}
+                              onClick={() => handleDownloadAnalysis(r.pdf_path)}>📄 PDF</button>
+                      {isAdmin && (
+                        <button className="btn btn-secondary"
+                                style={{ padding: "4px 10px", fontSize: "0.75rem", flexShrink: 0, marginLeft: 6, color: "#F87171" }}
+                                onClick={() => handleDeleteAnalysis(r)}>🗑️</button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -822,6 +918,14 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
             <label htmlFor="whole-chapter" style={{ margin: 0 }}>
               Whole chapter lesson (every section, in book order)
             </label>
+            {/* Without the lesson row, the ❓ Question button sits here instead. */}
+            {!wholeChapter && <span style={{ marginLeft: 14 }}>
+              <button type="button" className="btn btn-secondary" style={{ padding: "4px 12px", fontSize: "0.8rem" }}
+                      onClick={makeQuestionPrompt}
+                      title="Write a prompt for 10 multiple-choice and 10 descriptive questions, with answers and explanations, from this chapter. The result is saved under Saved Questions.">
+                ❓ Question
+              </button>
+            </span>}
           </div>
           {wholeChapter && (
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14, marginTop: 6 }}>
@@ -854,6 +958,11 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                   </label>
                 );
               })()}
+              <button type="button" className="btn btn-secondary" style={{ padding: "4px 12px", fontSize: "0.8rem" }}
+                      onClick={makeQuestionPrompt}
+                      title="Write a prompt for 10 multiple-choice and 10 descriptive questions, with answers and explanations, from this chapter. The result is saved under Saved Questions.">
+                ❓ Question
+              </button>
             </div>
           )}
           {wholeChapter && (
@@ -1003,8 +1112,9 @@ export default function QueryRagPage({ selectedModel, lessonModel, thinkingMaste
                       )}
                       {isAdmin && (
                         <button className="btn btn-secondary" style={{ padding: "4px 12px", fontSize: "0.78rem" }}
-                          onClick={() => handleSaveAnalysis(m)} disabled={saving}>
-                          {saving ? "Saving…" : "💾 Save Analysis"}
+                          onClick={() => handleSaveAnalysis(m)} disabled={saving || (m.kind === "questions" && m.saved)}>
+                          {saving ? "Saving…" : m.kind === "questions"
+                            ? (m.saved ? "✓ In Saved Questions" : "💾 Save Questions") : "💾 Save Analysis"}
                         </button>
                       )}
                       <button className="btn btn-secondary" style={{ padding: "4px 12px", fontSize: "0.78rem" }}

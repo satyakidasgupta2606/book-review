@@ -27,3 +27,7 @@ lameenc>=1.7
 # 🖨️ Read pages (core/page_reader.py): page check and rendering; Pillow for the page images
 pypdfium2>=4.30
 pillow>=10.0
+
+# 🎬 Lecture video (core/lecture_video.py): ffmpeg comes inside this package (no separate install);
+# formulas are drawn with matplotlib, which wordcloud already brings
+imageio-ffmpeg>=0.5

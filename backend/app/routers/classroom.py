@@ -20,6 +20,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.core import classroom as cls
+from app.core import exam as exam_mod
 from app.core import storage
 from app.core.firebase_client import (get_analysis_record, get_model_pricing, init_firebase,
                                       save_classroom_session, update_analysis_record)
@@ -214,6 +215,18 @@ def start_class(body: StartRequest, user: dict = Depends(get_current_user)):
     except cls.ClassroomError as ex:
         raise _http(ex)
     room.context_source = context_source
+    try:                                          # 🧑‍🏫 the lecture's board, if one was prepared
+        from app.core import board as board_mod
+        board = board_mod.load(record)
+        if board:
+            strip = ("anchor", "pos", "found", "t_set")
+            room.board = [{**{k: v for k, v in c.items() if k not in strip},
+                           **({"steps": [{k: v for k, v in st.items() if k not in strip} for st in c["steps"]]}
+                              if c.get("steps") else {})}
+                          for c in board_mod.timed(board, record)]
+            room.board_v = 1
+    except Exception:
+        logger.warning("Could not load the board for class %s", room.code)
     save_classroom_session(db, room.code, {
         "code": room.code, "record_id": body.record_id, "lecture_title": room.title,
         "book_title": room.book_title, "teacher_email": room.teacher_email,
@@ -237,8 +250,50 @@ def my_classes(user: dict = Depends(get_current_user)):
 
 
 @router.get("/{code}/teacher-state")
-def teacher_state(code: str, since: int = 0, user: dict = Depends(get_current_user)):
-    return cls.state(_teacher_room(code, user), since, teacher=True)
+def teacher_state(code: str, since: int = 0, board_v: int = -1, user: dict = Depends(get_current_user)):
+    return cls.state(_teacher_room(code, user), since, teacher=True, board_v=board_v)
+
+
+class BoardWriteRequest(BaseModel):
+    kind: str = "formula"        # formula (latex) | note (title and/or points)
+    title: str = ""
+    latex: str = ""
+    points: list[str] = []
+
+
+@router.post("/{code}/board")
+def board_write(code: str, body: BoardWriteRequest, user: dict = Depends(get_current_user)):
+    """The teacher writes on the board: everyone sees it from this point of the lecture."""
+    try:
+        return cls.write_on_board(_teacher_room(code, user), body.model_dump())
+    except cls.ClassroomError as ex:
+        raise _http(ex)
+
+
+class VideoRequest(BaseModel):
+    action: str                   # open | play | pause | seek | sync | close
+    cue_id: str = ""              # the board's video item (open)
+    position: float | None = None
+    autoplay: bool = False        # open: start playing for everyone straight away
+
+
+@router.post("/{code}/video")
+def video(code: str, body: VideoRequest, user: dict = Depends(get_current_user)):
+    """📺 The teacher shows a board video to everyone; students' players follow."""
+    try:
+        cls.video_control(_teacher_room(code, user), body.action, body.cue_id, body.position, body.autoplay)
+    except cls.ClassroomError as ex:
+        raise _http(ex)
+    return {"ok": True}
+
+
+@router.delete("/{code}/board/{cue_id}")
+def board_erase(code: str, cue_id: str, user: dict = Depends(get_current_user)):
+    try:
+        cls.remove_from_board(_teacher_room(code, user), cue_id)
+    except cls.ClassroomError as ex:
+        raise _http(ex)
+    return {"ok": True}
 
 
 class ControlRequest(BaseModel):
@@ -324,6 +379,113 @@ def end_class(code: str, user: dict = Depends(get_current_user)):
     return {"ok": True}
 
 
+# ─── 📝 Exam (core/exam.py) ────────────────────────────────────────────────────
+
+@router.get("/{code}/question-sets")
+def question_sets(code: str, user: dict = Depends(get_current_user)):
+    """Saved question sets (❓ Question on the Ask page) of this class's book, the lecture's chapter first."""
+    return exam_mod.question_sets(_teacher_room(code, user))
+
+
+def _is_admin(user: dict) -> bool:
+    from app.core.firebase_client import load_user_profile
+    return (load_user_profile(init_firebase(), user["email"]) or {}).get("admin", "N") == "Y"
+
+
+def _join_base(origin: str) -> str:
+    """Where emailed links point: FRONTEND_BASE_URL, else the teacher's page address if CORS allows it."""
+    import os
+    from app.config import FRONTEND_BASE_URL
+    if FRONTEND_BASE_URL:
+        return FRONTEND_BASE_URL
+    allowed = [o.strip().rstrip("/") for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+    origin = (origin or "").rstrip("/")
+    if origin in allowed:
+        return origin
+    raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                        "Set FRONTEND_BASE_URL on the server (the app's address, for links in emails).")
+
+
+@router.get("/{code}/exam/invite-options")
+def exam_invite_options(code: str, board: str | None = None, degree: str | None = None,
+                        stream: str | None = None, user: dict = Depends(get_current_user)):
+    """For the exam panel: may this teacher email students (admins only — students are personal
+    data), is email set up, the book's Board/University · Degree · Stream (the default), and how
+    many students match the chosen three."""
+    from app.core import mailer
+    from app.core.firebase_client import get_review_meta
+    room = _teacher_room(code, user)
+    meta = get_review_meta(init_firebase(), room.book_file) or {} if room.book_file else {}
+    defaults = {k: meta.get(k) or "" for k in ("board", "degree", "stream")}
+    allowed = _is_admin(user)
+    out = {"allowed": allowed, "mail_ready": mailer.is_configured(), "defaults": defaults}
+    b, d, s_ = (board if board is not None else defaults["board"], degree if degree is not None else defaults["degree"],
+                stream if stream is not None else defaults["stream"])
+    if allowed and b and d and s_:
+        rows = exam_mod.matching_students(b, d, s_)
+        out.update(students=len(rows), with_email=sum(1 for r in rows if r.get("email")))
+    return out
+
+
+class ExamInvite(BaseModel):
+    board: str
+    degree: str
+    stream: str
+
+
+class ExamStartRequest(BaseModel):
+    record_id: str
+    invite: ExamInvite | None = None   # email the class link to these students (admins only)
+    origin: str = ""                   # the teacher's page address (for the links), see _join_base
+
+
+@router.post("/{code}/exam/start")
+def exam_start(code: str, body: ExamStartRequest, user: dict = Depends(get_current_user)):
+    room = _teacher_room(code, user)
+    invite, join_base = None, ""
+    if body.invite:
+        from app.core import mailer
+        if not _is_admin(user):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admins can email students.")
+        if not mailer.is_configured():
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                "Email isn't set up on the server (SMTP_HOST, SMTP_USER, SMTP_PASSWORD).")
+        invite = body.invite.model_dump()
+        if not all(v.strip() for v in invite.values()):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose Board/University, Degree and Stream.")
+        join_base = _join_base(body.origin)
+    try:
+        exam_mod.start(room, body.record_id, invite=invite, join_base=join_base)
+    except cls.ClassroomError as ex:
+        raise _http(ex)
+    return {"ok": True}
+
+
+@router.post("/{code}/exam/close")
+def exam_close(code: str, user: dict = Depends(get_current_user)):
+    try:
+        exam_mod.close(_teacher_room(code, user))
+    except cls.ClassroomError as ex:
+        raise _http(ex)
+    return {"ok": True}
+
+
+class ExamAnswerRequest(BaseModel):
+    token: str
+    answers: dict           # {"m1": 2, "d1": "text", ...}
+    submit: bool = False    # False: save a draft; True: hand in (can't be changed afterwards)
+
+
+@router.post("/{code}/exam/answer")
+def exam_answer(code: str, body: ExamAnswerRequest):
+    room = _room(code)
+    st = _student(room, body.token)
+    try:
+        return exam_mod.answer(room, st, body.answers or {}, body.submit)
+    except cls.ClassroomError as ex:
+        raise _http(ex)
+
+
 # ─── Students (public: the link is the invitation) ────────────────────────────
 
 @router.get("/{code}/info")
@@ -354,10 +516,10 @@ def _student(room: cls.Classroom, token: str) -> cls.Student:
 
 
 @router.get("/{code}/state")
-def student_state(code: str, token: str = Query(...), since: int = 0):
+def student_state(code: str, token: str = Query(...), since: int = 0, board_v: int = -1):
     room = _room(code)
-    _student(room, token)
-    return cls.state(room, since)
+    st = _student(room, token)
+    return cls.state(room, since, student_id=st.id, board_v=board_v)
 
 
 class QuestionRequest(BaseModel):
